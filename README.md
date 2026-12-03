@@ -14,15 +14,15 @@ The architecture, every entity and the double-entry posting rules are documented
 |---|---|
 | Frontend | React 18, TypeScript, Tailwind CSS 3, Vite 5, React Router 6, TanStack Query 5, Recharts, lucide-react |
 | Backend | Node.js, Express 5 (run with `tsx`), multer for attachments |
-| Database | MongoDB 8 through the official Node.js driver; each entity is stored in its own collection. Attachments go to `server/uploads/` |
+| Database | MySQL 8 through `mysql2`; each entity has a typed table plus its full JSON record. Attachments go to `server/uploads/` |
 | Tests | Vitest + Supertest (end-to-end API workflows) |
 
 ## Setup
 
-Requirements: Node.js 20 or newer, npm, and MongoDB 8 (local Docker or a hosted cluster).
+Requirements: Node.js 20 or newer, npm, and MySQL 8 (local Docker or a hosted database).
 
-1. **Start MongoDB.** With Docker: `docker compose up -d mongo`. The local database is available at `mongodb://127.0.0.1:27017/creatign_ledger`.
-2. **Point the app at it.** Copy `.env.example` to `.env` and set `MONGODB_URI`. For Atlas, use its connection string and configure Network Access to allow only the app's required source addresses.
+1. **Start MySQL.** With Docker: `docker compose up -d mysql`. The local database uses the development credentials in `docker-compose.yml`.
+2. **Point the app at it.** Copy `.env.example` to `.env`; its `DATABASE_URL` is preconfigured for the local Docker database. For AWS RDS, set `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, and `DATABASE_SSL=rds` instead.
 
 3. **Run it.**
 
@@ -40,34 +40,31 @@ On first start the server creates the tables and fills them with the Creatign or
 |---|---|
 | `npm run dev` | Starts API (port 4000, auto-reload) and web app (port 5173) together |
 | `npm test` | Runs the workflow tests against an in-memory database |
-| `npm run test:mongodb` | Runs the API and persistence checks against a uniquely named temporary database (`MONGODB_TEST_URI`); it drops only that generated test database |
+| `npm run test:mysql` | Runs persistence checks against a temporary schema created from `MYSQL_TEST_URL`; the test drops only that generated schema |
 | `npm run typecheck` | TypeScript check for client, server and shared code |
-| `npm run reset-data` | Wipes the MongoDB database and reseeds sample data. `npm run reset-data -- --empty` seeds only the organisation and accounts |
-| `npm run db:import -- server/data/db.json` | Imports a JSON backup into MongoDB (add `--force` only to replace data already there) |
-| `npm run db:migrate-mysql` | Copies the existing MySQL books to MongoDB, without changing the MySQL source |
+| `npm run reset-data` | Wipes the MySQL database and reseeds sample data. `npm run reset-data -- --empty` seeds only the organisation and accounts |
+| `npm run db:import -- server/data/db.json` | Imports a JSON backup into MySQL (add `--force` only to replace data already there) |
 | `npm run build` then `npm start` | Production build; the API then also serves the built app on port 4000 |
 
-Environment variables go in a `.env` file in the project folder (copy `.env.example`): `MONGODB_URI` (required), `PORT` (default 4000) and the email settings below. `.env` is ignored by git, so credentials stay on your computer.
+Environment variables go in a `.env` file in the project folder (copy `.env.example`): `DATABASE_URL` or `DB_HOST` / `DB_USER` / `DB_NAME` (required), `PORT` (default 4000) and the email settings below. `.env` is ignored by git, so credentials stay on your computer.
 
 ## Database
 
-The books live in MongoDB. Every list in the app has its own collection (`docs`, `contacts`, `items`, `accounts`, `paymentsReceived`, `paymentsMade`, `expenses`, `journals`, `bankTransactions`, `statementLines`, `users`, …). Each document stores the full record, plus its stable id and list order. Single settings (organisation profile, preferences, numbering counters, transaction locks) are stored in the `settings` collection. `journal_lines` is a derived collection used for ledger reporting.
+The books live in MySQL. Every list in the app has its own table (`transactions`, `contacts`, `items`, `accounts`, `payments_received`, `expenses`, `journals`, `bank_transactions`, `statement_lines`, `users`, …). Rows include typed columns for reporting plus the full record as JSON, its stable id and list order. Single settings (organisation profile, preferences, numbering counters, transaction locks) are stored in the `settings` table. `journal_lines` is a derived table used for ledger reporting.
 
-How it runs: the server loads the books into memory and writes changed documents before answering each request. Run **one** app process per database and edit data through the app rather than directly in MongoDB while it is running.
+How it runs: the server loads the books into memory and writes changed rows before answering each request. Run **one** app process per database and edit data through the app rather than directly in MySQL while it is running.
 
-**Moving from the old MySQL database**: keep the original MySQL database intact. Set `SOURCE_MYSQL_URL` to that database and `MONGODB_URI` to the destination, then run `npm run db:migrate-mysql`. The command refuses to overwrite a non-empty MongoDB database unless `--force` is explicitly supplied. Check the printed collection counts and verify the app before changing production environment variables. Never post either connection string in chat or commit them.
+**Moving existing books into MySQL**: download a JSON backup from **Settings → Data & Backup**, configure the MySQL connection, then run `npm run db:import -- path/to/backup.json`. The importer refuses to overwrite a non-empty database unless `--force` is supplied. Keep the original data and backup until you have verified the imported books. The JSON backup omits passwords and sessions.
 
-**Moving from a JSON backup**: set `MONGODB_URI`, then run `npm run db:import -- server/data/db.json`. Keep the backup until you have checked the imported books.
+**Backups**: use your MySQL host's backup/export tools. Admins can also download a copy as JSON from **Settings → Data & Backup**.
 
-**Backups**: use your MongoDB host's backup/export tools. Admins can also download a JSON copy from **Settings → Data & Backup**.
-
-**Tests** run against an in-memory copy by default. To run MongoDB integration checks, set `MONGODB_TEST_URI` to an accessible test cluster; the suite uses a unique database name and drops only that generated test database.
+**Tests** run against an in-memory copy by default. To run MySQL integration checks, set `MYSQL_TEST_URL` to a MySQL account that can create and drop databases; the suite uses a unique temporary schema and drops only that schema.
 
 ## Deploying to AWS
 
-The existing AWS deployment scripts and [docs/DEPLOY-AWS.md](docs/DEPLOY-AWS.md) provision MySQL and are for the previous MySQL-backed version; they are not compatible with this MongoDB-backed version.
+The AWS deployment scripts and [docs/DEPLOY-AWS.md](docs/DEPLOY-AWS.md) provision MySQL RDS and are compatible with this version.
 
-To run the same image anywhere else: `docker build -t creatign-ledger .` then `docker run -p 4000:4000 -e MONGODB_URI=mongodb://... creatign-ledger`.
+To run the same image anywhere else: `docker build -t creatign-ledger .` then `docker run -p 4000:4000 -e DATABASE_URL=mysql://... creatign-ledger`.
 
 ## Sign-up and sign-in
 
@@ -146,7 +143,7 @@ server/
   services.ts  validation, numbering, document actions, payments, credits, expenses
   engine.ts    recompute balances/statuses and rebuild journals after each change
   reports.ts   dashboard, P&L, balance sheet, trial balance, ledgers, aging, sales reports
-  db.ts        load / save the books   mongo.ts  MongoDB collections/writes  seed.ts  organisation, accounts, samples
+  db.ts        load / save the books   mysql.ts  MySQL schema/writes  seed.ts  organisation, accounts, samples
 client/src/
   components/  layout (sidebar + top bar), form controls, document preview, shared panels
   pages/       Home, items, contacts, docs (all 10 sales/purchase documents), payments,
@@ -261,4 +258,4 @@ Security: passwords are hashed with scrypt; sessions are random tokens stored ha
 * Recurring invoices, bills and expenses generate due documents when the server starts, on the first request each day, and from **More → Generate due invoices now**.
 * Single organisation and single user. GST tax lines, bank feeds and reconciliation are not implemented.
 * **Multi-currency limits**: expenses, bank accounts, bank transactions, journal vouchers and opening balances are INR only; item rates and project rates are kept in INR and converted at the document's rate; currencies no rate source quotes need manual rates.
-* One app process serves one MongoDB database; it keeps the books in memory and writes each change through. Scaling out to several app servers would need the services to query MongoDB directly.
+* One app process serves one MySQL database; it keeps the books in memory and writes each change through. Scaling out to several app servers would need a different persistence design.

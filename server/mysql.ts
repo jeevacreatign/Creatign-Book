@@ -204,14 +204,16 @@ export async function migrate(): Promise<number> {
 export async function loadAll(): Promise<Partial<Database> | undefined> {
   const [settings] = await pool!.query('SELECT `key`, data FROM settings');
   const s = settings as { key: string; data: string }[];
-  if (!s.length) return undefined;
   const out: Record<string, unknown> = {};
+  let hasData = s.length > 0;
   for (const r of s) out[r.key] = JSON.parse(r.data);
   for (const t of TABLES) {
     const [rows] = await pool!.query(`SELECT data FROM ${q(t.table)} ORDER BY seq`);
-    out[t.key] = (rows as { data: string }[]).map((r) => JSON.parse(r.data));
+    const records = (rows as { data: string }[]).map((r) => JSON.parse(r.data));
+    out[t.key] = records;
+    if (records.length) hasData = true;
   }
-  return out as Partial<Database>;
+  return hasData ? out as Partial<Database> : undefined;
 }
 
 // ------------------------------------------------------------------ write only what changed
@@ -239,9 +241,9 @@ interface JournalLineRow {
   description: unknown;
 }
 
-function journalLines(db: Database): JournalLineRow[] {
+function journalLines(db: Partial<Database>): JournalLineRow[] {
   const out: JournalLineRow[] = [];
-  for (const j of db.journals)
+  for (const j of db.journals ?? [])
     j.lines.forEach((l, i) =>
       out.push({
         id: `${j.id}:${i}`,
@@ -268,7 +270,7 @@ interface Plan {
 }
 
 /** Compare the in-memory books with the snapshot and list the writes. Updates the snapshot. */
-function plan(db: Database, full: boolean): Plan {
+function plan(db: Partial<Database>, full: boolean): Plan {
   const p: Plan = { settings: [], tables: [] };
   const settingsSnap = snapshot.get('settings') ?? new Map<string, string>();
   for (const k of SETTINGS) {
@@ -377,7 +379,7 @@ export async function flush() {
 }
 
 /** After a load: what was read is what MySQL holds. */
-export function remember(db: Database) {
+export function remember(db: Partial<Database>) {
   snapshot = new Map();
   plan(db, false);
 }

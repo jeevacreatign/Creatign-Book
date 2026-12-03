@@ -30,6 +30,24 @@ describe('database connection settings', () => {
     expect(rds.ca.length).toBeGreaterThan(10);
     expect(sslOption('true')).toEqual({ rejectUnauthorized: true });
   });
+
+  it('uses MySQL when configured and keeps explicit in-memory mode for tests', async () => {
+    const oldUrl = process.env.DATABASE_URL;
+    const oldFile = process.env.DB_FILE;
+    try {
+      process.env.DATABASE_URL = 'mysql://user:pass@localhost/ledger';
+      delete process.env.DB_FILE;
+      const { storage } = await import('../server/db');
+      expect(storage()).toBe('mysql');
+      process.env.DB_FILE = ':memory:';
+      expect(storage()).toBe('memory');
+    } finally {
+      if (oldUrl === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = oldUrl;
+      if (oldFile === undefined) delete process.env.DB_FILE;
+      else process.env.DB_FILE = oldFile;
+    }
+  });
 });
 
 describe('first sign-up on a public server', () => {

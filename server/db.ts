@@ -1,12 +1,12 @@
-// Storage. The books are kept in MongoDB (MONGODB_URI); see server/mongo.ts for collections.
+// Storage. The books are kept in MySQL (DATABASE_URL or DB_HOST / DB_NAME).
 // The app works on an in-memory copy loaded once by initDb(); every change is written back to
-// MongoDB by persist() and the API waits for flushDb() before it answers.
+// MySQL by persist() and the API waits for flushDb() before it answers.
 // DB_FILE=:memory: runs without any database (used by the test suite).
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { customAlphabet } from 'nanoid';
 import type { Database } from '../shared/types';
-import * as mongo from './mongo';
+import * as mysql from './mysql';
 import { seedDatabase } from './seed';
 import { normalizeCurrencies } from '../shared/currency';
 
@@ -14,8 +14,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = path.join(here, 'data');
 export const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(here, 'uploads');
 
-/** 'memory' for tests and scripts that should not touch a database, otherwise 'mongodb'. */
-export const storage = (): 'memory' | 'mongodb' => (process.env.DB_FILE === ':memory:' || (!process.env.MONGODB_URI && process.env.VITEST) ? 'memory' : 'mongodb');
+/** 'memory' for tests and scripts that should not touch a database, otherwise 'mysql'. */
+export const storage = (): 'memory' | 'mysql' => (process.env.DB_FILE === ':memory:' || (!process.env.DATABASE_URL && !process.env.DB_HOST && process.env.VITEST) ? 'memory' : 'mysql');
 
 const nano = customAlphabet('0123456789abcdefghijklmnopqrstuvwxyz', 12);
 export const newId = (prefix: string) => `${prefix}_${nano()}`;
@@ -40,23 +40,23 @@ function emptyDefaults(d: Partial<Database>): Database {
 
 let ready = false;
 
-/** Connect to MongoDB, create indexes and load the books. Call once before serving. */
+/** Connect to MySQL, create tables and load the books. Call once before serving. */
 export async function initDb(): Promise<Database> {
   if (storage() === 'memory') return loadDb();
-  const target = mongo.connectionSettings();
-  if (!target) throw new Error('MONGODB_URI is not set. Point it at your MongoDB database (see README).');
-  mongo.connect(target);
-  await mongo.migrate();
-  const raw = await mongo.loadAll();
+  const target = mysql.connectionSettings();
+  if (!target) throw new Error('Set DATABASE_URL or DB_HOST, DB_USER and DB_NAME to connect to MySQL (see README).');
+  mysql.connect(target);
+  await mysql.migrate();
+  const raw = await mysql.loadAll();
   if (raw) {
-    mongo.remember(raw);
+    mysql.remember(raw);
     db = emptyDefaults(raw);
-    mongo.save(db);
-    await mongo.flush();
+    mysql.save(db);
+    await mysql.flush();
   } else {
     db = seedDatabase({ withSamples: process.env.SEED_SAMPLES !== 'false' });
-    mongo.save(db, { full: true });
-    await mongo.flush();
+    mysql.save(db, { full: true });
+    await mysql.flush();
   }
   ready = true;
   return db;
@@ -87,30 +87,30 @@ export function resetDb(withSamples = true, keep: (keyof Database)[] = []): Data
   return db;
 }
 
-/** Load books from another source (JSON or legacy MySQL import) and write all of them to MongoDB. */
+/** Load books from a JSON backup and write all of them to MySQL. */
 export function replaceDb(d: Partial<Database>): Database {
   db = emptyDefaults(d);
   ready = true;
-  if (storage() === 'mongodb') mongo.save(db, { full: true });
+  if (storage() === 'mysql') mysql.save(db, { full: true });
   return db;
 }
 
-/** Queue the changes for MongoDB. */
+/** Queue the changes for MySQL. */
 export function persist() {
   if (storage() === 'memory' || !ready) return;
-  mongo.save(db);
+  mysql.save(db);
 }
 
-/** Wait until all changes are in MongoDB (throws if the write failed). */
+/** Wait until all changes are in MySQL (throws if the write failed). */
 export async function flushDb() {
   if (storage() === 'memory') return;
-  await mongo.flush();
+  await mysql.flush();
 }
 
 export async function closeDb() {
-  if (storage() === 'mongodb') {
-    await mongo.flush().catch(() => undefined);
-    await mongo.close();
+  if (storage() === 'mysql') {
+    await mysql.flush().catch(() => undefined);
+    await mysql.close();
   }
 }
 
