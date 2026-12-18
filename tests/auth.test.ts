@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import type { Express } from 'express';
 
-process.env.DB_FILE = ':memory:';
+process.env.DB_FILE ??= ':memory:';
 process.env.AUTH_DISABLED = '0';
 process.env.MAIL_TRANSPORT = 'outbox';
 
@@ -83,8 +83,12 @@ describe('sign-up and sign-in', () => {
     expect((await request(app).post('/api/auth/forgot').send({ email: 'nobody@example.com' })).status).toBe(200);
     await request(app).post('/api/auth/forgot').send({ email: 'accounts@creatign.example' });
     const { getDb } = await import('../server/db');
-    const mail = getDb().mails.filter((m) => m.entityType === 'staff_account').pop()!;
-    const token = tokenIn(mail.body + mail.html, '/reset-password')!;
+    const logged = getDb().mails.filter((m) => m.entityType === 'staff_account').pop()!;
+    // the email log never keeps the link itself (anyone who can read the log could take over the account)
+    expect(tokenIn(logged.body + logged.html, '/reset-password')).toBeFalsy();
+    const { recentOutbox } = await import('../server/mailer');
+    const mail = recentOutbox().filter((m) => m.subject === logged.subject).at(-1)!;
+    const token = tokenIn(mail.text + mail.html, '/reset-password')!;
     expect(token).toBeTruthy();
     const r = await request(app).post(`/api/auth/reset/${token}`).send({ password: 'newpass2026' });
     expect(r.status).toBe(200);

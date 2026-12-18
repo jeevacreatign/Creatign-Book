@@ -8,7 +8,7 @@ import { round2, today } from '../shared/format';
 import { priceFor } from '../shared/pricing';
 import { getDb, newId, now, peekNumber, takeNumber } from './db';
 import { logActivity } from './engine';
-import { HttpError } from './services';
+import { HttpError } from './http';
 
 type Wrap = (fn: (req: import('express').Request) => unknown) => import('express').RequestHandler;
 const bad = (m: string) => new HttpError(400, m);
@@ -37,6 +37,24 @@ export function stockLevels(db: Database): Map<string, number> {
   for (const i of db.items) if (i.trackInventory) out.set(i.id, num(i.openingStock));
   for (const m of stockMovements(db)) if (out.has(m.itemId)) out.set(m.itemId, round2(out.get(m.itemId)! + m.quantity));
   return out;
+}
+
+/**
+ * Stock check for a document that takes goods out (invoices, debit notes): the shortfall message,
+ * or undefined when there is enough. Stock may only go negative when the organization allows it
+ * (Settings > Preferences > "Allow negative stock").
+ */
+export function stockShortfall(db: Database, doc: { id: string; kind: string; status: string; lineItems: { itemId?: string; name: string; quantity: number }[] }): string | undefined {
+  if (SIGN[doc.kind] !== -1 || isUnposted(doc.status) || doc.status === 'void' || !COUNTED.has(doc.status)) return undefined;
+  if (db.preferences.allowNegativeStock === true) return undefined;
+  const levels = new Map<string, number>();
+  for (const i of db.items) if (i.trackInventory) levels.set(i.id, num(i.openingStock));
+  for (const m of stockMovements(db)) if (m.sourceId !== doc.id && levels.has(m.itemId)) levels.set(m.itemId, round2(levels.get(m.itemId)! + m.quantity));
+  const need = new Map<string, number>();
+  for (const l of doc.lineItems) if (l.itemId && levels.has(l.itemId)) need.set(l.itemId, round2((need.get(l.itemId) ?? 0) + l.quantity));
+  const short = [...need].filter(([id, q]) => q > (levels.get(id) ?? 0) + 0.0001);
+  if (!short.length) return undefined;
+  return `Not enough stock: ${short.map(([id, q]) => `${db.items.find((i) => i.id === id)?.name} needs ${q}, ${levels.get(id) ?? 0} on hand`).join('; ')}. Record the purchase or a stock adjustment first, or allow negative stock in Settings > Preferences.`;
 }
 
 /** Items as the API returns them: tracked goods carry stockOnHand. */

@@ -6,7 +6,7 @@ import request from 'supertest';
 import type { Express } from 'express';
 import type { Journal, JournalLine } from '../shared/types';
 
-process.env.DB_FILE = ':memory:';
+process.env.DB_FILE ??= ':memory:';
 process.env.UPLOAD_DIR = '/tmp/creatign-ledger-test-uploads';
 
 let app: Express;
@@ -265,6 +265,33 @@ describe('payments, allocations and realized FX', () => {
   it('shows realized FX in the profit and loss', async () => {
     const pl = await api().get('/api/reports/profit-and-loss').query({ from: '2026-04-01', to: '2027-03-31' });
     expect(JSON.stringify(pl.body)).toMatch(/Exchange Gain or Loss/);
+  });
+});
+
+describe('foreign exchange reports', () => {
+  type Rep = { rows: { kind?: string; c: Record<string, unknown> }[]; notes?: string[] };
+  const total = (r: Rep, col: string) => Number(r.rows.find((x) => x.kind === 'total')?.c[col] ?? 0);
+
+  it('lists realized gains and losses and they add up to the ledger', async () => {
+    const r = await api().get('/api/report-data/realized-gain-loss').query({ from: '2026-04-01', to: '2027-03-31' });
+    expect(r.status).toBe(200);
+    const rep = r.body as Rep;
+    expect(rep.rows.filter((x) => x.kind !== 'total').length).toBeGreaterThan(0);
+    expect(JSON.stringify(rep)).not.toMatch(/every transaction in INR/);
+    const gl = await api().get('/api/reports/journal').query({ from: '2026-04-01', to: '2027-03-31' });
+    const ls = lines(gl.body.journals as Journal[]);
+    expect(total(rep, 'amount')).toBeCloseTo(r2(cr(ls, 'acc_fx_gain') - dr(ls, 'acc_fx_gain')), 2);
+  });
+
+  it('shows unrealized gains or losses on open balances at the current rate', async () => {
+    const r = await api().get('/api/report-data/unrealized-gain-loss').query({ asOf: '2026-11-30' });
+    expect(r.status).toBe(200);
+    const rep = r.body as Rep;
+    // the open balance is in the invoice's own currency, revalued from its booked rate to the rate on the date
+    const usd = (await api().get(`/api/docs/${usdInvoice}`)).body as { balance: number; exchangeRate: number; number: string };
+    const row = rep.rows.find((x) => x.kind !== 'total' && x.c.transaction === usd.number)!;
+    expect(row.c).toMatchObject({ currency: 'USD', balance: usd.balance, bookedRate: usd.exchangeRate });
+    expect(Number(row.c.amount)).toBeCloseTo(r2(inr(usd.balance, Number(row.c.rate)) - inr(usd.balance, usd.exchangeRate)), 2);
   });
 });
 

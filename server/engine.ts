@@ -511,8 +511,16 @@ export function expenseFromProfile(r: RecurringExpense, date: string, db: Databa
 
 // ------------------------------------------------------------------ activity
 
+/** Who is making the current request (set by the sign-in module); undefined for system work. */
+let actor: () => { id: string; name: string } | undefined = () => undefined;
+export function setActivityActor(fn: typeof actor) {
+  actor = fn;
+}
+
+/** Add to the audit trail. The author is the signed-in user unless given; system work is shown as the organization. */
 export function logActivity(db: Database, entityType: string, entityId: string, contactId: string | undefined, message: string, detail?: string, author?: string) {
-  db.activities.push({ id: newId('act'), entityType, entityId, contactId, message, detail, author: author || db.organization.name, createdAt: now() });
+  const who = actor();
+  db.activities.push({ id: newId('act'), entityType, entityId, contactId, message, detail, author: author || who?.name || db.organization.name, userId: author ? undefined : who?.id, createdAt: now() });
 }
 
 export { addDays };

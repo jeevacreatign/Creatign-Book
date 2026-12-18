@@ -378,6 +378,11 @@ export async function flush() {
   if (failure) throw new Error(`Could not save to MySQL: ${failure.message}`);
 }
 
+/** Forget a failed write once the books have been reloaded from MySQL. */
+export function clearFailure() {
+  failure = undefined;
+}
+
 /** After a load: what was read is what MySQL holds. */
 export function remember(db: Partial<Database>) {
   snapshot = new Map();

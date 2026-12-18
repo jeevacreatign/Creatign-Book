@@ -1,10 +1,12 @@
 // Security regressions found in the full-app audit: roles, Timesheet Staff scope, uploaded files,
 // comment HTML, password-reset links and response headers. Sign-in is on for this file.
+import fs from 'node:fs';
+import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import type { Express } from 'express';
 
-process.env.DB_FILE = ':memory:';
+process.env.DB_FILE ??= ':memory:';
 process.env.AUTH_DISABLED = '0';
 process.env.MAIL_TRANSPORT = 'outbox';
 process.env.UPLOAD_DIR = '/tmp/creatign-ledger-security-uploads';
@@ -98,22 +100,55 @@ describe('Timesheet Staff', () => {
 });
 
 describe('uploaded files', () => {
-  it('download HTML and SVG instead of running them on our site', async () => {
-    const up = await request(app).post('/api/uploads').set('Cookie', staff).set(H)
-      .attach('files', Buffer.from('<script>alert(1)</script>'), { filename: 'evil.html', contentType: 'text/html' })
-      .attach('files', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>'), { filename: 'evil.svg', contentType: 'image/svg+xml' })
-      .attach('files', Buffer.from('%PDF-1.4'), { filename: 'bill.pdf', contentType: 'application/pdf' });
-    expect(up.status).toBe(200);
-    const [html, svg, pdf] = up.body as { url: string }[];
-    for (const f of [html, svg]) {
-      const r = await request(app).get(f.url).set('Cookie', owner);
-      expect(r.headers['content-disposition']).toBe('attachment');
-      expect(r.headers['content-security-policy']).toMatch(/sandbox/);
+  const upload = (files: [Buffer, string, string?][]) => {
+    let r = request(app).post('/api/uploads').set('Cookie', staff).set(H);
+    for (const [b, filename, contentType] of files) r = r.attach('files', b, { filename, contentType: contentType || 'application/octet-stream' });
+    return r;
+  };
+
+  it('refuses web pages, SVG, programs, empty files and files whose contents do not match their type', async () => {
+    const cases: [Buffer, string, string?][] = [
+      [Buffer.from('<script>alert(1)</script>'), 'evil.html', 'text/html'],
+      [Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>'), 'evil.svg', 'image/svg+xml'],
+      [Buffer.from('MZ\x90\x00'), 'tool.exe'],
+      [Buffer.alloc(0), 'empty.pdf', 'application/pdf'],
+      [Buffer.from('just text'), 'fake.pdf', 'application/pdf'],
+      [Buffer.from('<html><script>alert(1)</script></html>'), 'notes.txt', 'text/plain'],
+    ];
+    for (const c of cases) {
+      const r = await upload([c]);
+      expect(r.status, c[1]).toBe(400);
+      expect(r.body.error, c[1]).toBeTruthy();
     }
+    // one bad file refuses the whole request, and nothing is kept
+    const before = fs.readdirSync(process.env.UPLOAD_DIR!).length;
+    expect((await upload([[Buffer.from('%PDF-1.4'), 'ok.pdf'], [Buffer.alloc(0), 'empty.png']])).status).toBe(400);
+    expect(fs.readdirSync(process.env.UPLOAD_DIR!).length).toBe(before);
+  });
+
+  it('allows at most 10 files at a time', async () => {
+    const pdf = (i: number): [Buffer, string] => [Buffer.from('%PDF-1.4'), `f${i}.pdf`];
+    const eleven = await upload(Array.from({ length: 11 }, (_, i) => pdf(i)));
+    expect(eleven.status).toBe(400);
+    expect(eleven.body.error).toMatch(/at most 10 files/);
+    expect((await upload(Array.from({ length: 10 }, (_, i) => pdf(i)))).status).toBe(200);
+  });
+
+  it('serves real files inline in a sandbox, and older risky files only as downloads', async () => {
+    const up = await upload([[Buffer.from('%PDF-1.4'), 'bill.pdf', 'application/pdf']]);
+    expect(up.status).toBe(200);
+    const [pdf] = up.body as { url: string }[];
     const r = await request(app).get(pdf.url).set('Cookie', owner);
     expect(r.headers['content-disposition']).toBeUndefined();
     expect(r.headers['content-security-policy']).toMatch(/sandbox/);
     expect((await request(app).get(pdf.url)).status).toBe(401);
+    // files saved before uploads were checked are still downloaded, never shown on our site
+    for (const name of ['old.html', 'old.svg']) {
+      fs.writeFileSync(path.join(process.env.UPLOAD_DIR!, name), '<script>alert(1)</script>');
+      const old = await request(app).get(`/uploads/${name}`).set('Cookie', owner);
+      expect(old.headers['content-disposition']).toBe('attachment');
+      expect(old.headers['content-security-policy']).toMatch(/sandbox/);
+    }
   });
 });
 

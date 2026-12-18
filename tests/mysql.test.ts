@@ -34,7 +34,8 @@ describe.skipIf(!TEST_URL)('MySQL storage', () => {
     process.env.AUTH_DISABLED = '1';
     process.env.MAIL_TRANSPORT = 'outbox';
 
-    client = await mysql.createConnection(testUrl.toString());
+    // decimalNumbers: DECIMAL columns come back as numbers, as they do for the app's own pool (server/mysql.ts)
+    client = await mysql.createConnection({ uri: testUrl.toString(), decimalNumbers: true });
     const { initDb } = await import('../server/db');
     const mod = await import('../server/app');
     await initDb();

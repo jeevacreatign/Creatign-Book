@@ -24,7 +24,7 @@ import SharePage from './customer/SharePage';
 import PortalApp from './customer/Portal';
 import { AcceptInvite, AuthGate, ForgotPassword, ResetPassword, SignIn, SignUp } from './auth';
 
-const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 5_000, refetchOnWindowFocus: false } } });
+const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 5_000, refetchOnWindowFocus: false, retry: 1 } } });
 
 const DOC_ROUTES: [string, DocKind][] = [
   ['sales/quotes', 'quote'],

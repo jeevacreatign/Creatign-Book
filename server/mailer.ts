@@ -158,11 +158,24 @@ export interface DeliveryResult {
   messageId?: string;
 }
 
+/**
+ * Messages that went to the outbox, exactly as they would have been sent (sign-in links included).
+ * Kept in this process only, never saved or served by the API: the email log keeps a copy with
+ * sign-in links removed. Used by the tests and for local debugging.
+ */
+const outbox: OutgoingMail[] = [];
+export const recentOutbox = (): readonly OutgoingMail[] => outbox;
+function keepInOutbox(m: OutgoingMail): DeliveryResult {
+  outbox.push(m);
+  if (outbox.length > 50) outbox.shift();
+  return { provider: 'outbox', from: '' };
+}
+
 /** Deliver a message, or keep it in the outbox when no transport is set up.
  *  Throws with a readable message when the mail server rejects it. */
 export async function deliver(m: OutgoingMail): Promise<DeliveryResult> {
   const html = m.html || toHtml(m.text);
-  if (forcedOutbox()) return { provider: 'outbox', from: '' };
+  if (forcedOutbox()) return keepInOutbox(m);
   const googleConnection = safeGoogleConnection();
   if (googleConnection) {
     const e = resolveSmtp();
@@ -171,7 +184,7 @@ export async function deliver(m: OutgoingMail): Promise<DeliveryResult> {
   }
 
   const e = resolveSmtp();
-  if (!e || !e.fromEmail) return { provider: 'outbox', from: '' };
+  if (!e || !e.fromEmail) return keepInOutbox(m);
   try {
     const info = await transportFor(e).sendMail({
       from: { name: e.fromName || m.fromName, address: e.fromEmail },

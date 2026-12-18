@@ -21,7 +21,13 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
     body: opts.body instanceof FormData ? opts.body : opts.body ? JSON.stringify(opts.body) : undefined,
   });
   const text = await res.text();
-  const data = text ? JSON.parse(text) : undefined;
+  let data: any;
+  try {
+    data = text ? JSON.parse(text) : undefined;
+  } catch {
+    // a proxy or gateway error page is not JSON: report the status instead of a parse error
+    if (res.ok) throw new ApiError('The server sent an unreadable reply', res.status);
+  }
   if (res.status === 401 && !path.startsWith('/auth/')) signInAgain();
   if (!res.ok) throw new ApiError(data?.error || `Request failed (${res.status})`, res.status);
   return data as T;

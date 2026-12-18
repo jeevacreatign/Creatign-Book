@@ -7,20 +7,20 @@ import { approvalEnabled, approvalSettings, needsApproval } from '../shared/appr
 import { DOC_META } from '../shared/docmeta';
 import { periodRange, today, type PeriodKey } from '../shared/format';
 import { CUSTOM_FIELD_TYPES, builtInTemplates, normalizeTemplate, resolveTemplate, type CustomFieldDef, type PdfTemplate } from '../shared/pdfTemplate';
-import type { Account, Attachment, DocKind, Journal, PaymentMade, Project, TimeEntry, TxnDoc } from '../shared/types';
-import { UPLOAD_DIR, flushDb, getDb, newId, now, peekNumber, resetDb } from './db';
+import type { Account, Attachment, Database, DocKind, Journal, PaymentMade, Project, TimeEntry, TxnDoc } from '../shared/types';
+import { UPLOAD_DIR, flushDb, getDb, newId, now, peekNumber, replaceDb, resetDb } from './db';
 import { journalsFor, logActivity, recompute, runRecurring } from './engine';
 import { normalizeTimeTracking, registerProjectRoutes } from './projects';
 import { lockGuard, registerAccountantRoutes } from './accountant';
 import { registerBankingRoutes } from './banking';
-import { registerAuthRoutes, requestUser, requireAdmin, requireStaff } from './auth';
+import { isAdminRequest, registerAuthRoutes, requestUser, requireAdmin, requireStaff } from './auth';
 import { registerDocumentRoutes } from './documents';
 import * as R from './reports';
 import { baseView } from './fx';
 import { CATEGORIES as CATALOG_CATEGORIES, catalog as reportCatalog, runReport } from './reportCatalog';
 import * as S from './services';
 import { mailSettings, savedSmtp, verifySmtp, type SmtpSettings } from './mailer';
-import { composeDefaults, emailTemplates, isEmail, previewEmail, publicOrigin, resendMail, sendEmail } from './email';
+import { composeDefaults, emailTemplates, isEmail, previewEmail, publicOrigin, redactSecretLinks, resendMail, safeMail, sendEmail } from './email';
 import { encryptSecret } from './secrets';
 import { portalRouter, publicShareRoutes, staffPortalRoutes } from './portal';
 import { EMAIL_TEMPLATE_KINDS, builtInEmailTemplates, type EmailTemplate, type EmailTemplateKind } from '../shared/email';
@@ -29,6 +29,8 @@ import { renderDocPdf, renderPaymentPdf, renderStatementPdf } from './pdf';
 import { registerCatalogRoutes, withStock } from './catalog';
 import { dueReminders, reminderLog, runReminders, saveReminderSettings } from './reminders';
 import { reminderSettings } from '../shared/reminders';
+import { dateGuard } from './validate';
+import { MAX_FILES, MAX_FILE_MB, checkedUpload } from './uploadCheck';
 
 type Handler = (req: Request, res: Response) => unknown;
 const h = (fn: Handler) => async (req: Request, res: Response, next: NextFunction) => {
@@ -54,9 +56,9 @@ const p = (req: Request, k: string) => String(req.params[k]);
 const origin = (req: Request) => publicOrigin(req.get('origin') || undefined);
 
 /** Log rows without the stored HTML (fetched one at a time for previews). */
-function listMail<T extends { html?: string }>(m: T) {
+function listMail<T extends { html?: string; body?: string }>(m: T) {
   const { html: _html, ...rest } = m;
-  return rest;
+  return { ...rest, body: redactSecretLinks(rest.body) };
 }
 
 function validTemplate(t: EmailTemplate): EmailTemplate {
@@ -110,6 +112,72 @@ export function uploadHeaders(res: Response, file: string) {
   if (!INLINE_UPLOAD.test(file)) res.setHeader('Content-Disposition', 'attachment');
 }
 
+// Changes to organization-wide settings go into the audit trail with the person who made them.
+const SETTINGS_AUDIT: [RegExp, string][] = [
+  [/^\/organization$/, 'Organization profile'],
+  [/^\/preferences$/, 'Preferences'],
+  [/^\/custom-fields\/[^/]+$/, 'Custom fields'],
+  [/^\/doc-defaults\/[^/]+$/, 'Default notes and terms'],
+  [/^\/payment-reminders$/, 'Payment reminder settings'],
+  [/^\/mail-settings$/, 'Email settings'],
+  [/^\/portal-settings$/, 'Client portal settings'],
+  [/^\/currency-rates\/settings$/, 'Exchange rate settings'],
+  [/^\/currencies(\/[^/]+)?$/, 'Currencies'],
+  [/^\/pdf-templates(\/[^/]+)?$/, 'PDF templates'],
+  [/^\/email-templates(\/[^/]+)?$/, 'Email templates'],
+  [/^\/accounts(\/[^/]+)?$/, 'Chart of accounts'],
+  [/^\/admin\/(reset|restore)$/, 'Data reset or restore'],
+];
+function settingsAudit(req: Request, res: Response, next: NextFunction) {
+  if (req.method === 'GET' || req.method === 'HEAD') return next();
+  const hit = SETTINGS_AUDIT.find(([re]) => re.test(req.path));
+  if (!hit) return next();
+  const who = requestUser();
+  const keys = req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? Object.keys(req.body).filter((k) => !/password|secret|token|key/i.test(k)) : [];
+  res.on('finish', () => {
+    if (res.statusCode >= 400) return;
+    const db = getDb();
+    const verb = req.method === 'DELETE' ? 'deleted' : req.method === 'POST' ? 'added' : 'changed';
+    db.activities.push({ id: newId('act'), entityType: 'settings', entityId: req.path, message: `${hit[1]} ${verb}`, detail: keys.length ? `Fields: ${keys.slice(0, 20).join(', ')}` : undefined, author: who?.name ?? db.organization.name, userId: who?.id, createdAt: new Date().toISOString() });
+    S.commit();
+  });
+  next();
+}
+
+const RESTORE_COUNTED = ['contacts', 'items', 'docs', 'paymentsReceived', 'paymentsMade', 'expenses', 'manualJournals', 'accounts'] as const;
+/** A backup file as downloaded from Data & Backup: an object with the organization and the main collections as lists. */
+function validateBackup(raw: unknown): Partial<Database> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new S.HttpError(400, 'Choose a Creatign Ledger backup file (JSON)');
+  const b = raw as Record<string, unknown>;
+  if (!b.organization || typeof b.organization !== 'object' || !(b.organization as { name?: unknown }).name) throw new S.HttpError(400, 'This is not a Creatign Ledger backup: the organization is missing');
+  if (!Array.isArray(b.accounts) || !b.accounts.length) throw new S.HttpError(400, 'This is not a Creatign Ledger backup: the chart of accounts is missing');
+  const current = getDb() as unknown as Record<string, unknown>;
+  for (const [k, v] of Object.entries(current)) {
+    if (Array.isArray(v) && b[k] !== undefined && !Array.isArray(b[k])) throw new S.HttpError(400, `The backup is damaged: "${k}" should be a list`);
+  }
+  for (const k of RESTORE_COUNTED) {
+    const list = (b[k] as { id?: unknown }[] | undefined) ?? [];
+    const ids = new Set<string>();
+    for (const x of list) {
+      if (!x || typeof x !== 'object' || typeof x.id !== 'string' || !x.id) throw new S.HttpError(400, `The backup is damaged: a record in "${k}" has no id`);
+      if (ids.has(x.id)) throw new S.HttpError(400, `The backup is damaged: "${k}" has the id ${x.id} twice`);
+      ids.add(x.id);
+    }
+  }
+  const unknownKeys = Object.keys(b).filter((k) => !(k in current));
+  if (unknownKeys.length > 5) throw new S.HttpError(400, 'This does not look like a Creatign Ledger backup');
+  for (const k of unknownKeys) delete b[k];
+  return b as Partial<Database>;
+}
+/** The full current books (including sign-ins) in a server-side file, so a restore can be undone. */
+function saveSafetyCopy(db: Database): string {
+  const dir = process.env.BACKUP_DIR || path.join(path.dirname(UPLOAD_DIR), 'backups');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, `before-restore-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
+  fs.writeFileSync(file, JSON.stringify(db), { mode: 0o600 });
+  return path.basename(file);
+}
+
 export function createApp() {
   const app = express();
   // Behind CloudFront + a load balancer, TRUST_PROXY=2 makes req.ip the visitor's address (used for sign-in rate limits)
@@ -117,7 +185,12 @@ export function createApp() {
   if (hops > 0) app.set('trust proxy', hops);
   app.disable('x-powered-by');
   app.use(securityHeaders);
-  app.use(express.json({ limit: '5mb' }));
+  // backups can be large: the restore route alone takes up to 200MB
+  const jsonSmall = express.json({ limit: '5mb' });
+  const jsonLarge = express.json({ limit: '200mb' });
+  app.use((req, res, next) => (req.path === '/api/admin/restore' ? jsonLarge : jsonSmall)(req, res, next));
+  // every date sent to the API must be a real calendar date before any handler sees it
+  app.use('/api', dateGuard);
   fs.mkdirSync(UPLOAD_DIR, { recursive: true });
   // uploads are user files: never let the browser run them as a page on our origin
   app.use('/uploads', requireStaff, express.static(UPLOAD_DIR, { setHeaders: uploadHeaders }));
@@ -128,6 +201,7 @@ export function createApp() {
   api.get('/health', (_req, res) => { res.json({ ok: true }); });
   api.use(freshness);
   api.use(lockGuard);
+  api.use(settingsAudit);
 
   // ------------------------------------------------------------ org & setup
   api.get('/bootstrap', h(() => {
@@ -276,6 +350,34 @@ export function createApp() {
     res.setHeader('Content-Disposition', `attachment; filename="creatign-ledger-backup-${new Date().toISOString().slice(0, 10)}.json"`);
     res.json(safe);
   });
+  // Restore a backup downloaded above. Admin only, needs typed confirmation, keeps the team's
+  // sign-ins (backups have no passwords), saves the current books to a server file first, and
+  // checks the result (every journal balances, counts match) before answering.
+  api.post('/admin/restore', h(async (req) => {
+    requireAdmin();
+    if (req.body?.confirm !== 'RESTORE') throw new S.HttpError(400, 'Type RESTORE to confirm. Restoring replaces all current data.');
+    const backup = validateBackup(req.body?.backup);
+    const before = getDb();
+    const saved = saveSafetyCopy(before);
+    const keep = { users: before.users, staffSessions: before.staffSessions, portalUsers: before.portalUsers, portalSessions: before.portalSessions };
+    try {
+      replaceDb({ ...backup, ...keep });
+      S.commit();
+      await flushDb();
+    } catch (e) {
+      // put the books back exactly as they were
+      replaceDb(before);
+      S.commit();
+      await flushDb().catch(() => undefined);
+      throw new S.HttpError(500, `Restore failed and the previous data was kept: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    const after = getDb();
+    const unbalanced = after.journals.filter((j) => Math.abs(j.lines.reduce((t, l) => t + (l.debit || 0) - (l.credit || 0), 0)) > 0.005).map((j) => j.number || j.id);
+    const counts = Object.fromEntries(RESTORE_COUNTED.map((k) => [k, ((after as unknown as Record<string, unknown[]>)[k] || []).length]));
+    const expected = Object.fromEntries(RESTORE_COUNTED.map((k) => [k, ((backup as unknown as Record<string, unknown[]>)[k] || []).length]));
+    const mismatched = RESTORE_COUNTED.filter((k) => counts[k] !== expected[k]);
+    return { ok: unbalanced.length === 0 && mismatched.length === 0, safetyCopy: saved, counts, mismatched, unbalancedJournals: unbalanced.slice(0, 20) };
+  }));
   api.post('/admin/reset', h((req) => {
     requireAdmin();
     // the team and their sign-ins stay
@@ -618,12 +720,18 @@ export function createApp() {
   api.post('/comments', m((req) => {
     const { entityType, entityId, html } = req.body;
     if (!entityId || !String(html || '').replace(/<[^>]*>/g, '').trim()) throw new S.HttpError(400, 'Comment cannot be empty');
-    const c = { id: newId('cmt'), entityType, entityId, html: sanitize(String(html)), author: requestUser()?.name ?? getDb().organization.name, createdAt: now() };
+    const c = { id: newId('cmt'), entityType, entityId, html: sanitize(String(html)), author: requestUser()?.name ?? getDb().organization.name, authorId: requestUser()?.id, createdAt: now() };
     getDb().comments.push(c);
     return c;
   }));
   api.delete('/comments/:id', m((req) => {
-    getDb().comments = getDb().comments.filter((c) => c.id !== p(req, 'id'));
+    const c = getDb().comments.find((x) => x.id === p(req, 'id'));
+    if (!c) throw new S.HttpError(404, 'Comment not found');
+    // only the person who wrote it, or an Admin, may delete a comment; older comments carry only the author's name
+    const me = requestUser();
+    const mine = me && (c.authorId ? c.authorId === me.id : c.author === me.name);
+    if (!isAdminRequest() && !mine) throw new S.HttpError(403, 'Only the person who wrote this comment or an Admin can delete it');
+    getDb().comments = getDb().comments.filter((x) => x.id !== c.id);
   }));
   api.get('/activities', h((req) => {
     const entityId = q(req, 'entityId');
@@ -639,8 +747,10 @@ export function createApp() {
     const entityId = q(req, 'entityId');
     const status = q(req, 'status');
     const search = q(req, 'search');
+    const admin = isAdminRequest();
     const rows = getDb()
-      .mails.filter((x) => (!contactId || x.contactId === contactId) && (!entityId || x.entityId === entityId) && (!status || (x.status || (x.delivered ? 'sent' : 'outbox')) === status))
+      .mails.filter((x) => admin || x.entityType !== 'staff_account')
+      .filter((x) => (!contactId || x.contactId === contactId) && (!entityId || x.entityId === entityId) && (!status || (x.status || (x.delivered ? 'sent' : 'outbox')) === status))
       .filter((x) => !search || matches(`${x.subject} ${x.to.join(' ')}`, search))
       .slice()
       .reverse();
@@ -687,8 +797,9 @@ export function createApp() {
   }));
   api.get('/mails/:id', h((req) => {
     const mail = getDb().mails.find((x) => x.id === p(req, 'id'));
-    if (!mail) throw new S.HttpError(404, 'Email not found');
-    return mail;
+    // team account emails (invitations, password resets) are only for Admins, and never with their links
+    if (!mail || (mail.entityType === 'staff_account' && !isAdminRequest())) throw new S.HttpError(404, 'Email not found');
+    return safeMail(mail);
   }));
   api.get('/mail/compose', h((req) => {
     const from = q(req, 'statementFrom');
@@ -827,13 +938,15 @@ export function createApp() {
       destination: UPLOAD_DIR,
       filename: (_req, file, cb) => cb(null, `${newId('f')}${path.extname(file.originalname).slice(0, 10)}`),
     }),
-    limits: { fileSize: 10 * 1024 * 1024, files: 10 },
+    limits: { fileSize: MAX_FILE_MB * 1024 * 1024, files: MAX_FILES },
   });
-  api.post('/uploads', upload.array('files', 10), h((req) => {
+  const files = checkedUpload(upload.array('files', MAX_FILES));
+  api.post('/uploads', files, h((req) => {
     const files = (req.files as Express.Multer.File[]) || [];
+    if (!files.length) throw new S.HttpError(400, 'Choose at least one file');
     return files.map<Attachment>((f) => ({ id: path.parse(f.filename).name, name: f.originalname, size: f.size, mimeType: f.mimetype, url: `/uploads/${f.filename}`, uploadedAt: now() }));
   }));
-  registerDocumentRoutes(api, h, m, upload.array('files', 10));
+  registerDocumentRoutes(api, h, m, files);
 
   // ------------------------------------------------------------ projects & time (server/projects.ts)
   registerProjectRoutes(api, h, m);

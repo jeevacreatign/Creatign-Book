@@ -4,7 +4,7 @@ import type { Express } from 'express';
 import { parseDelimited } from '../shared/bankImport';
 import { parseDocumentImport } from '../shared/documentImport';
 
-process.env.DB_FILE = ':memory:';
+process.env.DB_FILE ??= ':memory:';
 process.env.UPLOAD_DIR = '/tmp/creatign-ledger-document-import-test-uploads';
 
 let app: Express;

@@ -81,9 +81,9 @@ function OrgProfile() {
 function Preferences() {
   const boot = useBoot();
   const p = boot.preferences;
-  const [f, setF] = useState({ salespersons: (p.salespersons || []).join(', '), challanTypes: (p.challanTypes || []).join(', '), deliveryMethods: (p.deliveryMethods || []).join(', '), invoiceTerms: p.invoiceTerms || '', customerNotes: p.customerNotes || '', quoteNotes: p.quoteNotes || '', mileageRatePerKm: String(p.mileageRatePerKm ?? 8) });
+  const [f, setF] = useState({ salespersons: (p.salespersons || []).join(', '), challanTypes: (p.challanTypes || []).join(', '), deliveryMethods: (p.deliveryMethods || []).join(', '), invoiceTerms: p.invoiceTerms || '', customerNotes: p.customerNotes || '', quoteNotes: p.quoteNotes || '', mileageRatePerKm: String(p.mileageRatePerKm ?? 8), allowNegativeStock: p.allowNegativeStock === true });
   const list = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
-  const save = useAction(() => api('/preferences', { method: 'PUT', body: { salespersons: list(f.salespersons), challanTypes: list(f.challanTypes), deliveryMethods: list(f.deliveryMethods), invoiceTerms: f.invoiceTerms, customerNotes: f.customerNotes, quoteNotes: f.quoteNotes, mileageRatePerKm: Number(f.mileageRatePerKm) } }), 'Preferences saved');
+  const save = useAction(() => api('/preferences', { method: 'PUT', body: { salespersons: list(f.salespersons), challanTypes: list(f.challanTypes), deliveryMethods: list(f.deliveryMethods), invoiceTerms: f.invoiceTerms, customerNotes: f.customerNotes, quoteNotes: f.quoteNotes, mileageRatePerKm: Number(f.mileageRatePerKm), allowNegativeStock: f.allowNegativeStock } }), 'Preferences saved');
   return (
     <div className="max-w-2xl space-y-3.5">
       <Field label="Salespersons" hint="Comma separated">
@@ -106,6 +106,12 @@ function Preferences() {
       </Field>
       <Field label="Mileage Rate (₹/km)">
         <input type="number" className="input w-32" value={f.mileageRatePerKm} onChange={(e) => setF({ ...f, mileageRatePerKm: e.target.value })} />
+      </Field>
+      <Field label="Stock" hint="When off, an invoice or debit note that needs more stock than is on hand is refused">
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" className="accent-brand-600" checked={f.allowNegativeStock} onChange={(e) => setF({ ...f, allowNegativeStock: e.target.checked })} />
+          Allow negative stock
+        </label>
       </Field>
       <button className="btn-primary" onClick={() => save.mutate()}>
         Save
@@ -165,10 +171,11 @@ function Approvals() {
 }
 
 function Features() {
-  const features = ['Estimates', 'Sales Orders', 'Delivery Challans', 'Invoice Schedules', 'Purchase Orders', 'Bill Schedules', 'Debit Notes', 'Projects & Time', 'Projects', 'Client Portal', 'Supplier Portal'];
+  // modules that exist in Creatign Ledger; there is no switch to turn them off (and no Supplier Portal yet)
+  const features = ['Estimates', 'Sales Orders', 'Delivery Challans', 'Invoice Schedules', 'Purchase Orders', 'Bill Schedules', 'Debit Notes', 'Projects & Time', 'Client Portal'];
   return (
     <div className="max-w-2xl">
-      <div className="mb-3 text-slate-600">All modules are enabled for Creatign. Turning a module off hides it from the sidebar in a future release; the data stays intact.</div>
+      <div className="mb-3 text-slate-600">These modules are always on for Creatign. Turning modules off is not available, so nothing here can be changed.</div>
       <div className="divide-y divide-slate-100 rounded-md border border-slate-200">
         {features.map((f) => (
           <div key={f} className="flex items-center justify-between px-4 py-2.5">
@@ -312,7 +319,18 @@ function ImportData() {
         const label = get('Display Name', 'Contact Name', 'Name') || r[0] || 'Row';
         try {
           if (kind === 'items') {
-            await api('/items', { body: { name: get('Name'), type: (get('Type') || 'goods').toLowerCase(), unit: get('Unit'), sellingPrice: Number(get('Rate') || get('Selling Price') || 0), costPrice: Number(get('Purchase Rate') || get('Cost Price') || 0), salesDescription: get('Description'), purchaseDescription: get('Purchase Description') } });
+            // a text value is reported as such, never sent as an empty (and so "required") price
+            const price = (col: string, value: string | undefined) => {
+              const v = (value || '').replace(/,/g, '').trim();
+              if (!v) return 0;
+              const x = Number(v);
+              if (!Number.isFinite(x)) throw new Error(`${col} must be a valid number`);
+              if (x < 0) throw new Error(`${col} cannot be negative`);
+              return x;
+            };
+            const sellingPrice = price(get('Rate') ? 'Rate' : 'Selling Price', get('Rate') || get('Selling Price'));
+            const costPrice = price(get('Purchase Rate') ? 'Purchase Rate' : 'Cost Price', get('Purchase Rate') || get('Cost Price'));
+            await api('/items', { body: { name: get('Name'), type: (get('Type') || 'goods').toLowerCase(), unit: get('Unit'), sellingPrice, costPrice, salesDescription: get('Description'), purchaseDescription: get('Purchase Description') } });
           } else if (kind === 'customer' || kind === 'vendor') {
             const contact = mapContactImportRow(kind, head, r);
             if (!contact.displayName) throw new Error('Display Name (or Contact Name) is required');
@@ -375,6 +393,31 @@ function ImportData() {
 function DataAdmin() {
   const [confirm, setConfirm] = useState(false);
   const reset = useAction((samples: boolean) => api('/admin/reset', { body: { samples } }), 'Data reset');
+  const [restoreFile, setRestoreFile] = useState<File>();
+  const [typed, setTyped] = useState('');
+  const [restoring, setRestoring] = useState(false);
+  async function restore() {
+    if (!restoreFile) return;
+    setRestoring(true);
+    try {
+      let backup: unknown;
+      try {
+        backup = JSON.parse(await restoreFile.text());
+      } catch {
+        throw new Error('This file is not valid JSON. Choose a backup downloaded from this page.');
+      }
+      const r = await api<{ ok: boolean; safetyCopy: string; mismatched: string[]; unbalancedJournals: string[] }>('/admin/restore', { body: { confirm: typed.trim(), backup } });
+      if (r.ok) toast.success(`Backup restored. The previous data was saved on the server as ${r.safetyCopy}.`);
+      else toast.error(`Backup restored with problems: ${[...r.mismatched.map((k) => `${k} count differs`), ...r.unbalancedJournals.map((j) => `journal ${j} does not balance`)].join(', ')}. Previous data saved as ${r.safetyCopy}.`);
+      setRestoreFile(undefined);
+      setTyped('');
+      setTimeout(() => window.location.reload(), 1500);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRestoring(false);
+    }
+  }
   return (
     <div className="max-w-2xl space-y-3">
       <div className="text-slate-600">
@@ -383,9 +426,21 @@ function DataAdmin() {
       <a className="btn-secondary" href="/api/admin/backup" download>
         <Download size={14} /> Download Backup (JSON)
       </a>
+      <label className="btn-secondary cursor-pointer">
+        <Upload size={14} /> Restore Backup
+        <input type="file" accept=".json,application/json" hidden onChange={(e) => { setRestoreFile(e.target.files?.[0]); setTyped(''); e.target.value = ''; }} />
+      </label>
       <button className="btn-danger" onClick={() => setConfirm(true)}>
         Reset all data
       </button>
+      <Modal open={!!restoreFile} onClose={() => !restoring && setRestoreFile(undefined)} title="Restore this backup?" footer={<><button className="btn-danger" disabled={typed.trim() !== 'RESTORE' || restoring} onClick={restore}>{restoring ? 'Restoring...' : 'Restore'}</button><button className="btn-secondary" disabled={restoring} onClick={() => setRestoreFile(undefined)}>Cancel</button></>}>
+        <div className="space-y-2">
+          <div>All current transactions, contacts, items and settings will be replaced by <span className="font-medium">{restoreFile?.name}</span>. Users and their sign-ins are kept. A copy of the current data is saved on the server first.</div>
+          <Field label="Type RESTORE to confirm">
+            <input className="input" value={typed} onChange={(e) => setTyped(e.target.value)} autoFocus />
+          </Field>
+        </div>
+      </Modal>
       <Modal open={confirm} onClose={() => setConfirm(false)} title="Reset all data?" footer={<><button className="btn-danger" onClick={() => { reset.mutate(true); setConfirm(false); }}>Reset with sample data</button><button className="btn-secondary" onClick={() => { reset.mutate(false); setConfirm(false); }}>Reset empty</button></>}>
         Every transaction, contact and item will be erased. Users and their sign-ins are kept. This cannot be undone.
       </Modal>

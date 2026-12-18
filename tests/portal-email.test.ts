@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import type { Express } from 'express';
 
-process.env.DB_FILE = ':memory:';
+process.env.DB_FILE ??= ':memory:';
 process.env.UPLOAD_DIR = '/tmp/creatign-ledger-test-uploads';
 process.env.MAIL_TRANSPORT = 'outbox';
 process.env.APP_SECRET = 'test-secret';
@@ -33,9 +33,10 @@ beforeAll(async () => {
 });
 
 const lastInviteToken = async () => {
-  const { getDb } = await import('../server/db');
-  const m = getDb().mails.filter((x) => x.entityType === 'portal_invite').at(-1)!;
-  return /\/portal\/invite\/([\w-]+)/.exec(m.body + (m.html || ''))![1];
+  // the email log keeps the invitation without its link; the message as sent is in the outbox
+  const { recentOutbox } = await import('../server/mailer');
+  const m = recentOutbox().filter((x) => /\/portal\/invite\//.test(x.text)).at(-1)!;
+  return /\/portal\/invite\/([\w-]+)/.exec(m.text + (m.html || ''))![1];
 };
 
 describe('client email', () => {
@@ -226,8 +227,12 @@ describe('client portal', () => {
     // unknown emails get the same answer
     expect((await portal(agent()).post('/forgot', { email: 'nobody@x.in' })).status).toBe(200);
     expect((await portal(agent()).post('/forgot', { email: 'accounts@testcompany.in' })).status).toBe(200);
-    const reset = getDb().mails.filter((m) => m.entityType === 'portal_reset').at(-1)!;
-    const token = /\/portal\/reset\/([\w-]+)/.exec(reset.body + (reset.html || ""))![1];
+    const logged = getDb().mails.filter((m) => m.entityType === 'portal_reset').at(-1)!;
+    // the email log keeps the message without the one-time link; the message as sent is in the outbox
+    expect(/\/portal\/reset\/[\w-]{8,}/.test(logged.body + (logged.html || ''))).toBe(false);
+    const { recentOutbox } = await import('../server/mailer');
+    const reset = recentOutbox().filter((m) => /\/portal\/reset\//.test(m.text)).at(-1)!;
+    const token = /\/portal\/reset\/([\w-]+)/.exec(reset.text + (reset.html || ''))![1];
     const b = agent();
     expect((await portal(b).post(`/reset/${token}`, { password: 'NewPass2027' })).status).toBe(200);
     expect((await portal(a).get('/me')).status).toBe(401); // other sessions signed out

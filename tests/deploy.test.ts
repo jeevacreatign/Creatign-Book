@@ -5,7 +5,7 @@ import request from 'supertest';
 import type { Express } from 'express';
 import { connectionSettings, sslOption } from '../server/mysql';
 
-process.env.DB_FILE = ':memory:';
+process.env.DB_FILE ??= ':memory:';
 process.env.AUTH_DISABLED = '0';
 process.env.MAIL_TRANSPORT = 'outbox';
 
@@ -39,7 +39,7 @@ describe('database connection settings', () => {
       delete process.env.DB_FILE;
       const { storage } = await import('../server/db');
       expect(storage()).toBe('mysql');
-      process.env.DB_FILE = ':memory:';
+      process.env.DB_FILE ??= ':memory:';
       expect(storage()).toBe('memory');
     } finally {
       if (oldUrl === undefined) delete process.env.DATABASE_URL;

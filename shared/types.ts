@@ -368,7 +368,13 @@ export interface TxnDoc {
   // approval workflow (see shared/approval.ts)
   approvedAt?: string;
   approvedBy?: string;
-  rejection?: { reason?: string; at: string; by: string };
+  approvedById?: string;
+  rejection?: { reason?: string; at: string; by: string; byId?: string };
+  /** who created the document and who submitted it for approval (team member ids) */
+  createdById?: string;
+  submittedById?: string;
+  /** every approval step, oldest first */
+  approvalHistory?: { action: 'submitted' | 'approved' | 'rejected'; userId?: string; userName: string; at: string; reason?: string }[];
   // customer email and portal
   /** first time the customer opened it through a shared link or the portal */
   viewedAt?: string;
@@ -696,7 +702,7 @@ export interface TransactionLocks {
   /** "Lock All Transactions At Once" */
   all?: TransactionLock;
   modules: Partial<Record<LockModule, TransactionLock>>;
-  history: { module: LockModule | 'all'; action: 'lock' | 'unlock'; date?: string; reason?: string; at: string }[];
+  history: { module: LockModule | 'all'; action: 'lock' | 'unlock'; date?: string; reason?: string; at: string; userId?: string; userName?: string }[];
 }
 
 // ------------------------------------------------------------------ banking
@@ -858,6 +864,8 @@ export interface Comment {
   entityId: ID;
   html: string;
   author: string;
+  /** staff user who wrote it (comments before Dec 2026 have only the name) */
+  authorId?: ID;
   createdAt: string;
 }
 
@@ -869,6 +877,8 @@ export interface Activity {
   message: string;
   detail?: string;
   author: string;
+  /** the team member who did it (when a signed-in user did) */
+  userId?: ID;
   createdAt: string;
 }
 
