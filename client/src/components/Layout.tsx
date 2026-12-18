@@ -9,6 +9,7 @@ import { api, qs } from '../api';
 import { useOutside } from './ui';
 import { TimerChip } from '../pages/time/common';
 import { useMe, useSignOut } from '../auth';
+import { LoadErrorNotice } from './LoadErrorNotice';
 
 const initials = (n: string) => n.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join('') || '?';
 
@@ -500,6 +501,7 @@ export default function Layout() {
         <Topbar onMenu={() => setMobileNav(true)} />
         <main className="min-h-0 flex-1 sm:p-3">
           <div className="h-full overflow-auto bg-white sm:rounded-xl sm:border sm:border-slate-200/80 sm:shadow-[0_1px_3px_rgba(15,23,42,0.05)]">
+            <LoadErrorNotice />
             <Outlet />
           </div>
         </main>

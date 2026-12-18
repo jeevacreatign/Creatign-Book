@@ -41,6 +41,7 @@ On first start the server creates the tables and fills them with the Creatign or
 | `npm run dev` | Starts API (port 4000, auto-reload) and web app (port 5173) together |
 | `npm test` | Runs the workflow tests against an in-memory database |
 | `npm run test:mysql` | Runs persistence checks against a temporary schema created from `MYSQL_TEST_URL`; the test drops only that generated schema |
+| `npm run test:mysql:all` | Runs the whole test suite on MySQL: each test file gets its own new `creatign_ledger_test_<random>` database on the `MYSQL_TEST_URL` server, dropped afterwards (the database named in the URL is never touched) |
 | `npm run typecheck` | TypeScript check for client, server and shared code |
 | `npm run reset-data` | Wipes the MySQL database and reseeds sample data. `npm run reset-data -- --empty` seeds only the organisation and accounts |
 | `npm run db:import -- server/data/db.json` | Imports a JSON backup into MySQL (add `--force` only to replace data already there) |
@@ -54,7 +55,7 @@ The books live in MySQL. Every list in the app has its own table (`transactions`
 
 How it runs: the server loads the books into memory and writes changed rows before answering each request. Run **one** app process per database and edit data through the app rather than directly in MySQL while it is running.
 
-**Moving existing books into MySQL**: download a JSON backup from **Settings → Data & Backup**, configure the MySQL connection, then run `npm run db:import -- path/to/backup.json`. The importer refuses to overwrite a non-empty database unless `--force` is supplied. Keep the original data and backup until you have verified the imported books. The JSON backup omits passwords and sessions.
+**Moving existing books into MySQL**: download a JSON backup from **Settings → Data & Backup**, configure the MySQL connection, then run `npm run db:import -- path/to/backup.json`. The importer refuses to overwrite a non-empty database unless `--force` is supplied. Keep the original data and backup until you have verified the imported books. The JSON backup omits passwords and sessions. An Admin can also restore a backup from **Settings → Data & Backup → Restore Backup** (type RESTORE to confirm): the file is checked first, users and sign-ins are kept, and the current books are saved on the server as `before-restore-<time>.json` in `BACKUP_DIR` (default: a `backups` folder next to `UPLOAD_DIR`). To undo a restore, restore that safety copy.
 
 **Backups**: use your MySQL host's backup/export tools. Admins can also download a copy as JSON from **Settings → Data & Backup**.
 

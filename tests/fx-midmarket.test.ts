@@ -7,7 +7,7 @@ import type { Express } from 'express';
 import { addDays, today } from '../shared/format';
 import { marketHoursBetween, rateStatus } from '../shared/currency';
 
-process.env.DB_FILE = ':memory:';
+process.env.DB_FILE ??= ':memory:';
 process.env.UPLOAD_DIR = '/tmp/creatign-ledger-test-uploads';
 delete process.env.FX_RATES_PROVIDER;
 delete process.env.FX_RATES_URL;

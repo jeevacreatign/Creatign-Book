@@ -9,6 +9,7 @@ import type { Database } from '../shared/types';
 import * as mysql from './mysql';
 import { seedDatabase } from './seed';
 import { normalizeCurrencies } from '../shared/currency';
+import { HttpError } from './http';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = path.join(here, 'data');
@@ -101,10 +102,32 @@ export function persist() {
   mysql.save(db);
 }
 
-/** Wait until all changes are in MySQL (throws if the write failed). */
+/**
+ * Wait until all changes are in MySQL (throws if the write failed).
+ * When MySQL rejects a write, the in-memory books hold a change MySQL does not have. Keeping it
+ * would make every later save fail on the same record, so the books are reloaded from MySQL (the
+ * last saved state) and the request that caused it gets the error.
+ */
 export async function flushDb() {
   if (storage() === 'memory') return;
-  await mysql.flush();
+  try {
+    await mysql.flush();
+  } catch (e) {
+    await reloadFromMysql().catch((err: Error) => console.error('[mysql] reload after a failed write failed:', err.message));
+    throw new HttpError(500, `${e instanceof Error ? e.message : String(e)}. The change was not saved and has been undone.`);
+  }
+}
+
+let reloading: Promise<void> | undefined;
+async function reloadFromMysql() {
+  reloading ??= (async () => {
+    const raw = await mysql.loadAll();
+    if (!raw) return;
+    mysql.remember(raw);
+    mysql.clearFailure();
+    db = emptyDefaults(raw);
+  })().finally(() => (reloading = undefined));
+  return reloading;
 }
 
 export async function closeDb() {

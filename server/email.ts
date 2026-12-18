@@ -561,6 +561,21 @@ export async function notifyOrganization(subject: string, text: string, button?:
   return sendRaw({ to: [db.organization.email], subject, text, button, entityType: 'notification', db });
 }
 
+/**
+ * One-time links (staff password reset and invitation, portal invitation and reset) must never be
+ * readable from the email log: anyone who can open the log could use them to take over the account.
+ * The link is sent to the recipient and removed from the copy we keep.
+ */
+const SECRET_LINK = /(\/(?:reset-password|invite|portal\/invite|portal\/reset))\/[A-Za-z0-9_\-.~%]{8,}/g;
+export const LINK_REMOVED = '[one-time link removed from the log]';
+export function redactSecretLinks<T extends string | undefined>(text: T): T {
+  return (text == null ? text : (text as string).replace(SECRET_LINK, (_m, path: string) => `${path}/${LINK_REMOVED}`)) as T;
+}
+/** A mail as it may be shown in the app: secret links removed from body and HTML. */
+export function safeMail<T extends { body?: string; html?: string }>(m: T): T {
+  return { ...m, body: redactSecretLinks(m.body), html: redactSecretLinks(m.html) };
+}
+
 async function sendRaw(o: { to: string[]; subject: string; text: string; button?: EmailButton; contactId?: string; entityType?: string; templateId?: string; db: Database }) {
   const { db } = o;
   const logo = logoAttachment(db);
@@ -577,6 +592,8 @@ async function sendRaw(o: { to: string[]; subject: string; text: string; button?
     mail.delivered = false;
     mail.error = e instanceof Error ? e.message : String(e);
   }
+  mail.body = redactSecretLinks(mail.body);
+  mail.html = redactSecretLinks(mail.html);
   db.mails.push(mail);
   return mail;
 }

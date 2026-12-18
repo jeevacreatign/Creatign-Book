@@ -4,7 +4,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import type { Express } from 'express';
 
-process.env.DB_FILE = ':memory:';
+process.env.DB_FILE ??= ':memory:';
 process.env.UPLOAD_DIR = '/tmp/creatign-ledger-test-uploads';
 fs.mkdirSync(process.env.UPLOAD_DIR, { recursive: true });
 
@@ -24,8 +24,15 @@ beforeAll(async () => {
 const upload = (name: string, body: string, inbox = 'files', extra: Record<string, string> = {}) => {
   let r = api().post('/api/documents').field('inbox', inbox);
   for (const [k, v] of Object.entries(extra)) r = r.field(k, v);
-  return r.attach('files', Buffer.from(body), name);
+  return r.attach('files', realFile(name, body), name);
 };
+// uploads are checked against their type's file signature, so the samples start like the real thing
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+function realFile(name: string, body: string) {
+  if (name.endsWith('.png')) return Buffer.concat([PNG, Buffer.from(body)]);
+  if (name.endsWith('.pdf') && !body.startsWith('%PDF-')) return Buffer.from(`%PDF-1.4\n${body}`);
+  return Buffer.from(body);
+}
 
 describe('documents', () => {
   it('uploads into the Files inbox and lists it as unassociated', async () => {

@@ -8,6 +8,9 @@ import type { Account, Database, Expense, Journal, TxnDoc } from '../shared/type
 import { ledger, type Basis } from './ledger';
 import { budgetView, stats as projectStats } from './projects';
 import { sourceLabel } from './accountant';
+import { revaluationLines } from './fx';
+import { getDb } from './db';
+import { rateOn } from '../shared/currency';
 
 // ------------------------------------------------------------------ shapes
 
@@ -1480,12 +1483,59 @@ function budgetVsActuals(c: Ctx) {
 
 // ------------------------------------------------------------------ currency and activity
 
+/** Where a journal came from, for the FX reports: number, contact, currency and link. */
+function fxSource(db: Database, j: Journal) {
+  const doc = db.docs.find((d) => d.id === j.sourceId);
+  if (doc) return { number: doc.number, contactId: doc.contactId, currency: doc.currencyCode || BASE, link: docLink(doc) };
+  const pr = db.paymentsReceived.find((x) => x.id === j.sourceId);
+  if (pr) return { number: `Payment #${pr.number}`, contactId: pr.contactId, currency: pr.currencyCode || BASE, link: `/sales/payments-received/${pr.id}` };
+  const pm = db.paymentsMade.find((x) => x.id === j.sourceId);
+  if (pm) return { number: `Supplier Payment #${pm.number}`, contactId: pm.contactId, currency: pm.currencyCode || BASE, link: `/purchases/payments-made/${pm.id}` };
+  return { number: j.number || sourceLabel(j.sourceType), contactId: j.contactId, currency: '', link: undefined };
+}
+const BASE = 'INR';
+const FX_REALIZED = 'acc_fx_gain';
+
+/**
+ * Realized: the exchange gain or loss booked when foreign-currency invoices, bills, credits and
+ * payments were settled, read from the journal lines on Exchange Gain or Loss (credit = gain).
+ * Unrealized: open foreign-currency balances as of the date, valued at the rate on that date
+ * against the rate each was booked at (the same calculation as Accountant > FX Revaluations).
+ */
 function currencyGainLoss(realized: boolean) {
-  return () => ({
-    columns: [{ key: 'date', label: 'Date', type: 'date' as ColType }, { key: 'transaction', label: 'Transaction' }, { key: 'contact', label: 'Contact' }, { key: 'currency', label: 'Currency' }, { key: 'amount', label: realized ? 'Realized Gain / Loss' : 'Unrealized Gain / Loss', type: 'money' as ColType }],
-    rows: [total({ date: 'Total', amount: 0 })],
-    notes: ['Creatign Ledger records every transaction in INR, so there are no foreign currency balances to revalue. Exchange rates are kept in Accountant > FX Revaluations.'],
-  });
+  return (c: Ctx) => {
+    const columns = [{ key: 'date', label: 'Date', type: 'date' as ColType }, { key: 'transaction', label: 'Transaction' }, { key: 'contact', label: 'Contact' }, { key: 'currency', label: 'Currency' }, ...(realized ? [] : [{ key: 'balance', label: 'Open Balance (FCY)', type: 'number' as ColType }, { key: 'bookedRate', label: 'Booked Rate', type: 'number' as ColType }, { key: 'rate', label: 'Rate on Date', type: 'number' as ColType }]), { key: 'amount', label: realized ? 'Realized Gain / Loss' : 'Unrealized Gain / Loss', type: 'money' as ColType }];
+    const rows: Row[] = [];
+    if (realized) {
+      for (const j of c.db.journals.filter((x) => inR(x.date, c)).sort((a, b) => a.date.localeCompare(b.date))) {
+        const amt = round2(j.lines.filter((l) => l.accountId === FX_REALIZED).reduce((s, l) => s + (l.credit || 0) - (l.debit || 0), 0));
+        if (!amt) continue;
+        const src = fxSource(c.db, j);
+        if (c.p.customer && src.contactId !== c.p.customer) continue;
+        rows.push({ c: { date: j.date, transaction: src.number, contact: name(c.db, src.contactId), currency: src.currency, amount: amt }, link: src.link });
+      }
+    } else {
+      // revaluation works on the documents' own currency amounts, so it reads the books as stored
+      // (c.db has every amount converted to INR for the other reports)
+      const raw = getDb();
+      for (const cur of raw.currencies.filter((x) => x.code !== BASE)) {
+        const rate = rateOn(cur, c.to);
+        for (const l of revaluationLines(raw, cur.code, c.to, rate)) {
+          const doc = c.db.docs.find((d) => d.id === l.sourceId);
+          rows.push({ c: { date: doc?.date ?? c.db.paymentsReceived.find((x) => x.id === l.sourceId)?.date ?? c.db.paymentsMade.find((x) => x.id === l.sourceId)?.date ?? '', transaction: l.number, contact: name(c.db, l.contactId), currency: cur.code, balance: l.balance, bookedRate: l.bookedRate, rate, amount: l.gainOrLoss }, link: doc ? docLink(doc) : undefined });
+        }
+      }
+      rows.sort((a, b) => String(a.c.date).localeCompare(String(b.c.date)));
+    }
+    rows.push(total({ date: 'Total', amount: sum(rows.map((r) => Number(r.c.amount))) }));
+    const foreign = c.db.currencies.some((x) => x.code !== BASE);
+    const notes = !foreign
+      ? ['No foreign currencies are set up. Add one in Settings > Currencies to record foreign currency transactions.']
+      : realized
+        ? ['Gains are positive and losses negative. Amounts are the journal lines posted to Exchange Gain or Loss.']
+        : [`Open foreign currency balances valued at each currency's rate on ${c.to.split('-').reverse().join('/')} against the rate they were booked at. Post the adjustment from Accountant > FX Revaluations.`];
+    return { columns, rows, notes };
+  };
 }
 
 function systemMails(c: Ctx) {

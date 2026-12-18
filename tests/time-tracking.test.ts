@@ -5,7 +5,7 @@ import request from 'supertest';
 import type { Express } from 'express';
 import { fmtHours, hoursBetween, parseHours, timePeriodRange } from '../shared/projects';
 
-process.env.DB_FILE = ':memory:';
+process.env.DB_FILE ??= ':memory:';
 process.env.UPLOAD_DIR = '/tmp/creatign-ledger-test-uploads';
 
 let app: Express;

@@ -4,7 +4,7 @@ import request from 'supertest';
 import type { Express } from 'express';
 import { guessMapping, mapRows, parseAmount, parseDelimited, parseStatementDate } from '../shared/bankImport';
 
-process.env.DB_FILE = ':memory:';
+process.env.DB_FILE ??= ':memory:';
 process.env.UPLOAD_DIR = '/tmp/creatign-ledger-test-uploads';
 
 let app: Express;

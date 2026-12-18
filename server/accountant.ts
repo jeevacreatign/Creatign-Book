@@ -10,7 +10,7 @@ import { logActivity, runRecurring } from './engine';
 import { accountBalance } from './reports';
 import { BASE_CURRENCY, isIsoCode, isoCodes, isoInfo, rateOn, rateStatus } from '../shared/currency';
 import { applyFetchedRate, fxRateSettings, midMarketStaleHours, providerInfo, quoteFor, refreshRates, saveFxRateSettings, staleDays, staleRules } from './fxRates';
-import { requireAdmin } from './auth';
+import { requestUser, requireAdmin } from './auth';
 import { currencyRecord, parseRate, revaluationLines } from './fx';
 import { currentUser } from './projects';
 import * as S from './services';
@@ -792,7 +792,13 @@ export function registerAccountantRoutes(api: Router, h: Wrap, m: Wrap) {
 
   // ---------------------------------------------------------------- transaction locking
   api.get('/transaction-locks', h(() => getDb().transactionLocks));
+  // closing and reopening periods is an Admin decision; every change records who made it
+  const lockUser = () => {
+    const u = requestUser();
+    return u ? { userId: u.id, userName: u.name } : {};
+  };
   api.post('/transaction-locks/:module/lock', m((req) => {
+    requireAdmin();
     const db = getDb();
     const module = p(req, 'module') as LockModule | 'all';
     if (module !== 'all' && !LOCK_MODULES.some((x) => x.value === module)) throw notFound('Module');
@@ -804,17 +810,20 @@ export function registerAccountantRoutes(api: Router, h: Wrap, m: Wrap) {
     const lock = { date, reason, lockedAt: now() };
     if (module === 'all') db.transactionLocks.all = lock;
     else db.transactionLocks.modules[module] = lock;
-    db.transactionLocks.history.push({ module, action: 'lock', date, reason, at: now() });
+    db.transactionLocks.history.push({ module, action: 'lock', date, reason, at: now(), ...lockUser() });
+    logActivity(db, 'transaction_lock', module, undefined, `Transactions locked: ${module === 'all' ? 'all modules' : module}`, `Locked up to ${fmtDate(date)}. Reason: ${reason}`);
     return db.transactionLocks;
   }));
   api.post('/transaction-locks/:module/unlock', m((req) => {
+    requireAdmin();
     const db = getDb();
     const module = p(req, 'module') as LockModule | 'all';
     const reason = str(req.body?.reason);
     if (!reason) throw bad('Reason is required');
     if (module === 'all') db.transactionLocks.all = undefined;
     else delete db.transactionLocks.modules[module];
-    db.transactionLocks.history.push({ module, action: 'unlock', reason, at: now() });
+    db.transactionLocks.history.push({ module, action: 'unlock', reason, at: now(), ...lockUser() });
+    logActivity(db, 'transaction_lock', module, undefined, `Transactions unlocked: ${module === 'all' ? 'all modules' : module}`, `Reason: ${reason}`);
     return db.transactionLocks;
   }));
 }

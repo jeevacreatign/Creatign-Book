@@ -5,7 +5,7 @@ import request from 'supertest';
 import type { Express } from 'express';
 import { amountInWords, buildPdfModel, builtInTemplates, normalizeTemplate, resolveTemplate } from '../shared/pdfTemplate';
 
-process.env.DB_FILE = ':memory:';
+process.env.DB_FILE ??= ':memory:';
 process.env.UPLOAD_DIR = '/tmp/creatign-ledger-test-uploads';
 
 let app: Express;

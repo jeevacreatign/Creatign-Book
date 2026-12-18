@@ -26,10 +26,40 @@ import { getDb, newId, now, peekNumber, persist, takeNumber } from './db';
 import { applyTotals, expenseFromProfile, expenseGst, logActivity, makeDocFromProfile, recompute, runRecurring } from './engine';
 
 import { HttpError } from './http';
+import { stockShortfall } from './catalog';
 import { assertSameCurrency, codeOf, contactCurrency, describeAmount, findCurrency, refundRate, resolveFx } from './fx';
 import { moneyIn, rateLabel, toBase, fxOf, isIsoCode } from '../shared/currency';
 export { HttpError };
 const bad = (msg: string) => new HttpError(400, msg);
+
+// ------------------------------------------------------------------ account checks
+// Every account id that reaches the ledger must be an account in the chart of accounts, of a kind
+// that fits where it is used. An unknown id would post a journal line to nothing and leave the
+// Trial Balance out of balance.
+type AccountRule = { what: string; ok: (a: { type: string; subType: string }) => boolean };
+const cashLike = (a: { subType: string }) => ['cash', 'bank', 'credit_card', 'payment_clearing'].includes(a.subType);
+export const ACCOUNT_RULES = {
+  /** where money received is deposited */
+  depositTo: { what: 'a cash, bank, card or current asset account', ok: (a) => cashLike(a) || a.subType === 'other_current_asset' } as AccountRule,
+  /** where money paid out comes from */
+  paidThrough: { what: 'a cash, bank, card, current asset, current liability or equity account', ok: (a) => cashLike(a) || ['other_current_asset', 'other_current_liability', 'equity'].includes(a.subType) } as AccountRule,
+  /** the account an expense is booked to */
+  expense: { what: 'an expense or asset account', ok: (a) => a.type === 'expense' || a.subType === 'fixed_asset' || a.subType === 'other_current_asset' } as AccountRule,
+  /** item lines of sales and purchase documents (receivables and payables are kept for the contact) */
+  line: { what: 'an income, expense, asset, liability or equity account other than Accounts Receivable or Payable', ok: (a) => a.subType !== 'accounts_receivable' && a.subType !== 'accounts_payable' } as AccountRule,
+  receivable: { what: 'an Accounts Receivable account', ok: (a) => a.subType === 'accounts_receivable' } as AccountRule,
+  payable: { what: 'an Accounts Payable account', ok: (a) => a.subType === 'accounts_payable' } as AccountRule,
+};
+
+/** The id of an existing account that fits the rule; 400 otherwise. */
+export function checkAccount(id: unknown, label: string, rule?: AccountRule): string {
+  const key = typeof id === 'string' ? id.trim() : '';
+  if (!key) throw bad(`${label} is required`);
+  const a = getDb().accounts.find((x) => x.id === key);
+  if (!a) throw bad(`${label}: account "${key}" does not exist in the chart of accounts`);
+  if (rule && !rule.ok(a)) throw bad(`${label}: ${a.name} cannot be used here. Choose ${rule.what}.`);
+  return a.id;
+}
 const notFound = (what: string) => new HttpError(404, `${what} not found`);
 
 export function commit() {
@@ -40,6 +70,24 @@ export function commit() {
 
 const str = (v: unknown) => (v == null ? undefined : String(v).trim() || undefined);
 const n = (v: unknown, d = 0) => (v === '' || v == null || Number.isNaN(Number(v)) ? d : Number(v));
+
+/** Largest amount the books accept (MySQL keeps 2 decimals; whole rupees stay exact in JavaScript well past this). */
+export const MAX_AMOUNT = 999_999_999_999.99;
+/**
+ * A number typed by the user. Text such as "abc" is an error, never a silent zero.
+ * Empty values give `empty` (or are required when it is not set).
+ */
+export function numField(v: unknown, label: string, o: { empty?: number; min?: number; max?: number } = {}): number {
+  if (v === undefined || v === null || (typeof v === 'string' && !v.trim())) {
+    if (o.empty !== undefined) return o.empty;
+    throw bad(`${label} is required`);
+  }
+  const x = typeof v === 'number' ? v : typeof v === 'string' && /^\s*-?(\d+(,\d{2,3})*|\d*)(\.\d+)?\s*$/.test(v) ? Number(v.replace(/,/g, '')) : NaN;
+  if (!Number.isFinite(x)) throw bad(`${label} must be a valid number`);
+  if (o.min !== undefined && x < o.min) throw bad(o.min === 0 ? `${label} cannot be negative` : `${label} must be at least ${o.min}`);
+  if (Math.abs(x) > (o.max ?? MAX_AMOUNT)) throw bad(`${label} is too large. The maximum is ${(o.max ?? MAX_AMOUNT).toLocaleString('en-IN')}`);
+  return x;
+}
 
 // ================================================================== contacts
 
@@ -88,6 +136,11 @@ export function upsertContact(body: Partial<Contact>, id?: string): Contact {
   if (db.contacts.some((c) => c.kind === kind && c.displayName.toLowerCase() === displayName.toLowerCase() && c.id !== id)) {
     throw bad(`A ${kind} with the display name "${displayName}" already exists`);
   }
+  // email addresses must be usable (they receive invoices, statements and portal invitations)
+  const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+  if (body.email !== undefined && body.email !== null && String(body.email).trim() && !EMAIL.test(String(body.email).trim())) throw bad(`"${String(body.email).trim()}" is not a valid email address`);
+  if (body.email !== undefined && body.email !== null) body.email = String(body.email).trim() || undefined;
+  for (const cp of body.contactPersons ?? []) if (cp?.email && !EMAIL.test(String(cp.email).trim())) throw bad(`Contact person email "${cp.email}" is not a valid email address`);
   const ts = now();
   const merged: Contact = {
     customerType: 'business',
@@ -109,7 +162,7 @@ export function upsertContact(body: Partial<Contact>, id?: string): Contact {
     id: existing?.id ?? newId(kind === 'customer' ? 'cus' : 'ven'),
     kind,
     displayName,
-    accountId: body.accountId || existing?.accountId || (kind === 'customer' ? A.ar : A.ap),
+    accountId: body.accountId ? checkAccount(body.accountId, kind === 'customer' ? 'Accounts Receivable' : 'Accounts Payable', kind === 'customer' ? ACCOUNT_RULES.receivable : ACCOUNT_RULES.payable) : existing?.accountId || (kind === 'customer' ? A.ar : A.ap),
     openingBalance: round2(n(body.openingBalance ?? existing?.openingBalance)),
     updatedAt: ts,
   } as Contact;
@@ -176,8 +229,8 @@ export function upsertItem(body: Partial<Item>, id?: string): Item {
     name,
     sellable,
     purchasable,
-    sellingPrice: round2(n(body.sellingPrice ?? existing?.sellingPrice)),
-    costPrice: round2(n(body.costPrice ?? existing?.costPrice)),
+    sellingPrice: round2(numField(body.sellingPrice ?? existing?.sellingPrice, 'Selling Price', { empty: 0, min: 0 })),
+    costPrice: round2(numField(body.costPrice ?? existing?.costPrice, 'Cost Price', { empty: 0, min: 0 })),
     salesAccountId: body.salesAccountId || existing?.salesAccountId || A.sales,
     purchaseAccountId: body.purchaseAccountId || existing?.purchaseAccountId || A.cogs,
     updatedAt: ts,
@@ -185,7 +238,7 @@ export function upsertItem(body: Partial<Item>, id?: string): Item {
   delete (item as Partial<Item>).stockOnHand; // computed, never stored
   item.trackInventory = item.type === 'goods' && Boolean(item.trackInventory);
   if (item.trackInventory) {
-    item.openingStock = round2(n(item.openingStock));
+    item.openingStock = round2(numField(item.openingStock, 'Opening Stock', { empty: 0, min: 0, max: 1e9 }));
     item.reorderLevel = item.reorderLevel == null || (item.reorderLevel as unknown) === '' ? undefined : round2(n(item.reorderLevel));
     if ((item.reorderLevel ?? 0) < 0) throw bad('Reorder level cannot be negative');
   } else if (existing?.trackInventory && db.inventoryAdjustments?.some((a) => a.lines.some((l) => l.itemId === item.id))) throw bad('This item has stock adjustments. Delete them before you stop tracking its stock.');
@@ -226,11 +279,11 @@ function normalizeLines(raw: Partial<LineItem>[] | undefined, side: 'sales' | 'p
         itemId: item?.id,
         name: str(l.name) ?? item?.name ?? '',
         description: str(l.description),
-        accountId: l.accountId || (side === 'sales' ? item?.salesAccountId || A.sales : item?.purchaseAccountId || A.cogs),
-        quantity: n(l.quantity, 1),
+        accountId: l.accountId ? checkAccount(l.accountId, `Account on line "${str(l.name) ?? item?.name ?? ''}"`, ACCOUNT_RULES.line) : side === 'sales' ? item?.salesAccountId || A.sales : item?.purchaseAccountId || A.cogs,
+        quantity: numField(l.quantity, 'Quantity', { empty: 1, max: 1e9 }),
         unit: str(l.unit) ?? item?.unit,
-        rate: round2(n(l.rate)),
-        discountPercent: n(l.discountPercent) || undefined,
+        rate: round2(numField(l.rate, 'Rate', { empty: 0 })),
+        discountPercent: numField(l.discountPercent, 'Discount', { empty: 0, min: 0, max: 100 }) || undefined,
         customerId: l.customerId || undefined,
         taxId: taxRate(l.taxId) ? l.taxId : l.taxId === '' ? undefined : item?.taxId,
         hsnSac: str(l.hsnSac) ?? item?.hsnSac,
@@ -315,7 +368,7 @@ export function saveDoc(kind: DocKind, body: Partial<TxnDoc>, mode: SaveMode = '
     tdsRate: n(body.tdsRate ?? existing?.tdsRate),
     tcsRate: n(body.tcsRate ?? existing?.tcsRate),
     adjustment: round2(n(body.adjustment ?? existing?.adjustment)),
-    accountId: body.accountId || existing?.accountId || contact.accountId || (meta.side === 'sales' ? A.ar : A.ap),
+    accountId: body.accountId && body.accountId !== existing?.accountId ? checkAccount(body.accountId, meta.side === 'sales' ? 'Accounts Receivable' : 'Accounts Payable', meta.side === 'sales' ? ACCOUNT_RULES.receivable : ACCOUNT_RULES.payable) : existing?.accountId || contact.accountId || (meta.side === 'sales' ? A.ar : A.ap),
     billingAddress: body.billingAddress ?? existing?.billingAddress ?? contact.billingAddress,
     shippingAddress: body.shippingAddress ?? existing?.shippingAddress ?? contact.shippingAddress,
     emailRecipients: body.emailRecipients ?? existing?.emailRecipients ?? (contact.email ? [contact.email] : []),
@@ -323,6 +376,14 @@ export function saveDoc(kind: DocKind, body: Partial<TxnDoc>, mode: SaveMode = '
     currencyCode: fx.currencyCode,
     exchangeRate: fx.exchangeRate,
     updatedAt: ts,
+    // approval records come from the approval actions only, never from the form
+    createdById: existing ? existing.createdById : approverOf()?.id,
+    submittedById: existing?.submittedById,
+    approvedBy: existing?.approvedBy,
+    approvedById: existing?.approvedById,
+    approvedAt: existing?.approvedAt,
+    approvalHistory: existing?.approvalHistory,
+    rejection: existing?.rejection,
   } as TxnDoc;
   delete (doc as Partial<TxnDoc>).baseTotal;
   delete (doc as Partial<TxnDoc>).baseBalance;
@@ -347,6 +408,7 @@ export function saveDoc(kind: DocKind, body: Partial<TxnDoc>, mode: SaveMode = '
   if (kind === 'invoice' || kind === 'bill') {
     if (!str(body.dueDate) && !existing?.dueDate) doc.dueDate = dueDateFor(date, paymentTerms);
     if (body.paymentTerms && body.paymentTerms !== existing?.paymentTerms && !body.dueDate) doc.dueDate = dueDateFor(date, paymentTerms);
+    if (doc.dueDate && doc.date && doc.dueDate < doc.date) throw bad('Due Date cannot be earlier than the ' + meta.label.toLowerCase() + ' date');
   }
   if (meta.recurring) {
     doc.repeatEvery = { n: n(doc.repeatEvery!.n, 1), unit: doc.repeatEvery!.unit };
@@ -368,6 +430,7 @@ export function saveDoc(kind: DocKind, body: Partial<TxnDoc>, mode: SaveMode = '
   if (doc.projectFee != null) doc.projectFee = round2(n(doc.projectFee));
   applyTotals(doc);
   if (doc.total < 0) throw bad('The total cannot be negative');
+  if (doc.total > MAX_AMOUNT) throw bad(`The total is too large. The maximum is ${MAX_AMOUNT.toLocaleString('en-IN')}`);
 
   // status from save mode
   const approvals = approvalEnabled(db.preferences, kind);
@@ -393,6 +456,9 @@ export function saveDoc(kind: DocKind, body: Partial<TxnDoc>, mode: SaveMode = '
   if ((kind === 'invoice' || kind === 'bill') && existing && existing.amountPaid && doc.total + 0.004 < existing.amountPaid) {
     throw bad(`The total cannot be less than the amount already paid (${money(existing.amountPaid)})`);
   }
+
+  const shortfall = stockShortfall(db, doc);
+  if (shortfall) throw bad(shortfall);
 
   if (existing) Object.assign(existing, doc);
   else {
@@ -548,6 +614,33 @@ const SIMPLE_STATUS: Record<string, Partial<Record<DocKind, string>>> = {
   revert_to_draft: { quote: 'draft', retainer_invoice: 'draft', delivery_challan: 'draft', invoice: 'draft', bill: 'draft', sales_order: 'draft', purchase_order: 'draft', credit_note: 'draft', vendor_credit: 'draft' },
 };
 
+/** The signed-in team member, if any (set by the sign-in module; undefined in tests without sign-in). */
+let approverOf: () => { id: string; name: string; role: string } | undefined = () => undefined;
+export function setApprovalUser(fn: typeof approverOf) {
+  approverOf = fn;
+}
+
+/**
+ * Separation of duties: the person who created or submitted a document cannot approve or reject it.
+ * The only exception is an organization with a single person who can approve (no other active Admin
+ * or Staff member), who would otherwise never be able to approve anything.
+ */
+function assertCanApprove(d: TxnDoc, label: string) {
+  const me = approverOf();
+  if (!me) return; // sign-in turned off
+  if (me.role !== 'Admin' && me.role !== 'Staff') throw new HttpError(403, `Your role cannot approve ${label}s`);
+  const own = (d.submittedById && d.submittedById === me.id) || (d.createdById && d.createdById === me.id);
+  if (!own) return;
+  const others = getDb().users.some((u) => u.id !== me.id && u.status === 'active' && u.passwordHash && (u.role === 'Admin' || u.role === 'Staff'));
+  if (others) throw new HttpError(403, `You cannot approve or reject a ${label} you created or submitted. Ask another Admin or Staff member to approve it.`);
+}
+const approvalStep = (d: TxnDoc, action: 'submitted' | 'approved' | 'rejected', reason?: string) => {
+  const me = approverOf();
+  const step = { action, userId: me?.id, userName: me?.name ?? getDb().organization.name, at: now(), reason };
+  d.approvalHistory = [...(d.approvalHistory ?? []), step];
+  return step;
+};
+
 export function docAction(id: string, action: string, body: Record<string, unknown> = {}) {
   const db = getDb();
   const d = getDoc(id);
@@ -565,23 +658,32 @@ export function docAction(id: string, action: string, body: Record<string, unkno
       if (d.status !== 'draft' && d.status !== 'rejected') throw bad(`Only draft or rejected ${meta.plural.toLowerCase()} can be submitted for approval`);
       d.status = 'pending_approval';
       d.rejection = undefined;
+      d.submittedById = approverOf()?.id;
+      approvalStep(d, 'submitted');
       logActivity(db, d.kind, d.id, d.contactId, `${meta.label} submitted for approval`, `${meta.label} ${d.number} submitted for approval`);
       return d;
     case 'approve':
       if (!APPROVAL_KINDS.includes(d.kind)) break;
       if (d.status !== 'draft' && d.status !== 'pending_approval') throw bad(`Only draft or pending ${meta.plural.toLowerCase()} can be approved`);
-      d.status = 'approved';
-      d.rejection = undefined;
-      d.approvedAt = now();
-      d.approvedBy = db.organization.name;
+      assertCanApprove(d, kindLabel);
+      {
+        const step = approvalStep(d, 'approved');
+        d.status = 'approved';
+        d.rejection = undefined;
+        d.approvedAt = step.at;
+        d.approvedBy = step.userName;
+        d.approvedById = step.userId;
+      }
       logActivity(db, d.kind, d.id, d.contactId, `${meta.label} approved`, `${meta.label} ${d.number} approved`);
       return d;
     case 'reject': {
       if (!APPROVAL_KINDS.includes(d.kind)) break;
       if (d.status !== 'pending_approval') throw bad(`Only ${meta.plural.toLowerCase()} pending approval can be rejected`);
+      assertCanApprove(d, kindLabel);
       const reason = str(body.reason);
+      const step = approvalStep(d, 'rejected', reason);
       d.status = 'rejected';
-      d.rejection = { reason, at: now(), by: db.organization.name };
+      d.rejection = { reason, at: step.at, by: step.userName, byId: step.userId };
       logActivity(db, d.kind, d.id, d.contactId, `${meta.label} rejected`, reason ? `Reason: ${reason}` : `${meta.label} ${d.number} rejected`);
       return d;
     }
@@ -610,6 +712,8 @@ export function docAction(id: string, action: string, body: Record<string, unkno
     if (action === 'revert_to_draft' && (d.amountPaid || 0) > 0) throw bad('Documents with payments cannot be reverted to draft');
     if (action === 'revert_to_draft' && (d.kind === 'credit_note' || d.kind === 'vendor_credit') && (d.creditApplications.length || d.refunds.length)) throw bad('Remove applied credits and refunds first');
     if (action === 'resume' && d.status === 'expired') throw bad('This profile has expired. Edit the end date to resume it.');
+    const shortfall = stockShortfall(db, { ...d, status: target });
+    if (shortfall) throw bad(shortfall);
     d.status = target;
     if (action === 'mark_sent') d.sentAt = d.sentAt || now();
     if (action === 'resume' && d.nextDate && d.nextDate < today()) d.nextDate = today();
@@ -708,10 +812,11 @@ export function removeCreditApplication(id: string, appId: string) {
 function validRefund(body: Partial<Refund> & { currencyCode?: string }, available: number, parent: { currencyCode?: string }): Refund {
   const code = codeOf(parent);
   if (body.currencyCode && String(body.currencyCode).toUpperCase() !== code) throw bad(`Currency mismatch: the refund must be in ${code}, the currency of the original transaction`);
-  const amount = round2(n(body.amount));
+  const amount = round2(numField(body.amount, 'Amount', { empty: 0 }));
   if (amount <= 0) throw bad('Enter a valid refund amount');
   if (amount > available + 0.004) throw bad(`Refund amount cannot exceed ${moneyIn(available, code)}`);
   if (!body.accountId) throw bad('From Account is required');
+  checkAccount(body.accountId, 'From Account', ACCOUNT_RULES.depositTo);
   if (!body.date) throw bad('Refunded On date is required');
   const exchangeRate = refundRate(getDb(), code, body.date, body.exchangeRate);
   return { id: newId('rf'), amount, exchangeRate, date: body.date, mode: body.mode || 'Cash', referenceNumber: str(body.referenceNumber), accountId: body.accountId, description: str(body.description) };
@@ -738,10 +843,11 @@ export function savePaymentReceived(body: Partial<PaymentReceived>, id?: string)
   const contactId = body.contactId ?? existing?.contactId;
   const contact = db.contacts.find((c) => c.id === contactId && c.kind === 'customer');
   if (!contact) throw bad('Client Name is required');
-  const amount = round2(n(body.amount ?? existing?.amount));
+  const amount = round2(numField(body.amount ?? existing?.amount, 'Amount', { empty: 0 }));
   if (amount <= 0) throw bad('Amount Received must be greater than zero');
   const depositToAccountId = body.depositToAccountId ?? existing?.depositToAccountId;
   if (!depositToAccountId) throw bad('Deposit To is required');
+  checkAccount(depositToAccountId, 'Deposit To', ACCOUNT_RULES.depositTo);
   const tdsDeducted = Boolean(body.tdsDeducted ?? existing?.tdsDeducted);
   const tdsAmount = tdsDeducted ? round2(n(body.tdsAmount ?? existing?.tdsAmount)) : 0;
   const bankCharges = round2(n(body.bankCharges ?? existing?.bankCharges));
@@ -872,11 +978,12 @@ export function savePaymentMade(body: Partial<PaymentMade>, id?: string): Paymen
   const contactId = body.contactId ?? existing?.contactId;
   const vendor = db.contacts.find((c) => c.id === contactId && c.kind === 'vendor');
   if (!vendor) throw bad('Supplier Name is required');
-  const amount = round2(n(body.amount ?? existing?.amount));
+  const amount = round2(numField(body.amount ?? existing?.amount, 'Amount', { empty: 0 }));
   if (amount <= 0) throw bad('Supplier Payment must be greater than zero');
   const type = (body.type ?? existing?.type ?? 'bill_payment') as PaymentMade['type'];
   const paidThroughAccountId = body.paidThroughAccountId ?? existing?.paidThroughAccountId;
   if (!paidThroughAccountId) throw bad('Paid Through is required');
+  checkAccount(paidThroughAccountId, 'Paid Through', ACCOUNT_RULES.paidThrough);
   const allocations = type === 'vendor_advance' ? [] : (body.allocations ?? existing?.allocations ?? []).filter((a) => n(a.amount) > 0).map((a) => ({ docId: a.docId, amount: round2(n(a.amount)) }));
   const used = round2(allocations.reduce((s, a) => s + a.amount, 0));
   if (used > amount + 0.004) throw bad(`The amount applied to bills (${money(used)}) exceeds the payment (${money(amount)})`);
@@ -938,18 +1045,25 @@ export function saveExpense(body: Partial<Expense>, id?: string): Expense {
   const db = getDb();
   const existing = id ? db.expenses.find((e) => e.id === id) : undefined;
   if (id && !existing) throw notFound('Expense');
+  // Reference# is stored as invoiceNumber; other modules (and API users) call it referenceNumber
+  const ref = (body as { referenceNumber?: unknown }).referenceNumber;
+  if (ref !== undefined && body.invoiceNumber === undefined) body.invoiceNumber = str(ref) ?? '';
+  delete (body as { referenceNumber?: unknown }).referenceNumber;
   const isMileage = Boolean(body.isMileage ?? existing?.isMileage);
   const itemized = Boolean(body.itemized ?? existing?.itemized) && !isMileage;
   const lines = (body.lines ?? existing?.lines ?? []).filter((l) => l.accountId && n(l.amount) > 0).map((l) => ({ ...l, id: l.id || newId('el'), amount: round2(n(l.amount)), taxId: taxRate(l.taxId) ? l.taxId : undefined }));
   // the amount as the user typed it (tax exclusive expenses keep their pre-tax amount in subTotal)
-  let entered = body.amount !== undefined ? round2(n(body.amount)) : existing ? (existing.taxInclusive === false ? existing.subTotal ?? existing.amount : existing.amount) : 0;
+  let entered = body.amount !== undefined ? round2(numField(body.amount, 'Amount', { empty: 0 })) : existing ? (existing.taxInclusive === false ? existing.subTotal ?? existing.amount : existing.amount) : 0;
   if (isMileage) entered = round2(n(body.distance ?? existing?.distance) * n(body.ratePerKm ?? existing?.ratePerKm));
+  if (itemized) for (const l of lines) checkAccount(l.accountId, 'Expense Account', ACCOUNT_RULES.expense);
   const accountId = isMileage ? A.fuel : itemized ? lines[0]?.accountId : body.accountId ?? existing?.accountId;
   if (!accountId) throw bad('Expense Account is required');
+  checkAccount(accountId, 'Expense Account', ACCOUNT_RULES.expense);
   if (itemized && !lines.length) throw bad('Add at least one line to the itemized expense');
   if (!itemized && entered <= 0) throw bad('Amount must be greater than zero');
   const paidThroughAccountId = body.paidThroughAccountId ?? existing?.paidThroughAccountId;
   if (!paidThroughAccountId) throw bad('Paid Through is required');
+  checkAccount(paidThroughAccountId, 'Paid Through', ACCOUNT_RULES.paidThrough);
   const customerId = body.customerId ?? existing?.customerId;
   const billable = Boolean(customerId) && Boolean(body.billable ?? existing?.billable);
   const vendorId = body.vendorId !== undefined ? body.vendorId || undefined : existing?.vendorId;
@@ -1031,10 +1145,12 @@ export function saveRecurringExpense(body: Partial<RecurringExpense>, id?: strin
   if (!repeatEvery?.unit) throw bad('Repeat Every is required');
   const accountId = body.accountId ?? existing?.accountId;
   if (!accountId) throw bad('Expense Account is required');
+  checkAccount(accountId, 'Expense Account', ACCOUNT_RULES.expense);
   const entered = body.amount !== undefined ? round2(n(body.amount)) : existing ? (existing.taxInclusive === false ? existing.subTotal ?? existing.amount : existing.amount) : 0;
   if (entered <= 0) throw bad('Amount must be greater than zero');
   const paidThroughAccountId = body.paidThroughAccountId ?? existing?.paidThroughAccountId;
   if (!paidThroughAccountId) throw bad('Paid Through is required');
+  checkAccount(paidThroughAccountId, 'Paid Through', ACCOUNT_RULES.paidThrough);
   const vendorId = body.vendorId !== undefined ? body.vendorId || undefined : existing?.vendorId;
   const gst = expenseGst(db, { ...existing, ...body }, vendorId, entered, [], false, false);
   if (gst.vendorGstin && !GSTIN_RE.test(gst.vendorGstin)) throw bad('Enter a valid GSTIN (15 characters, e.g. 33ABCDE1234F1Z5)');

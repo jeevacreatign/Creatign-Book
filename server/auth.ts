@@ -16,6 +16,7 @@ import { publicOrigin, sendStaffEmail } from './email';
 import { hashPassword, verifyPassword } from './portal';
 import { hashToken, randomToken } from './secrets';
 import * as S from './services';
+import { setActivityActor } from './engine';
 
 export const SESSION_COOKIE = 'cl_session';
 const SESSION_DAYS = 14;
@@ -39,6 +40,20 @@ const fmtExpiry = (iso: string) => `${new Date(iso).toLocaleString('en-IN', { ti
 const store = new AsyncLocalStorage<User>();
 /** The team member making the current request (undefined outside a signed-in request). */
 export const requestUser = () => store.getStore();
+S.setApprovalUser(() => {
+  const u = store.getStore();
+  return u ? { id: u.id, name: u.name, role: u.role } : undefined;
+});
+setActivityActor(() => {
+  const u = store.getStore();
+  return u ? { id: u.id, name: u.name } : undefined;
+});
+
+/** Security events (sign-in, passwords, team changes) in the audit trail, with the person they concern. */
+function audit(message: string, u: User | undefined, detail?: string, by?: User) {
+  const db = getDb();
+  db.activities.push({ id: newId('act'), entityType: 'user', entityId: u?.id ?? '', message, detail, author: by?.name ?? requestUser()?.name ?? u?.name ?? 'Unknown', userId: by?.id ?? requestUser()?.id ?? u?.id, createdAt: now() });
+}
 
 export const publicUser = (u: User) => ({ id: u.id, name: u.name, email: u.email, role: u.role, status: u.status, createdAt: u.createdAt, lastLoginAt: u.lastLoginAt, hasPassword: !!u.passwordHash, inviteExpiresAt: u.inviteExpiresAt });
 
@@ -120,7 +135,13 @@ const OPEN = [/^\/auth\//, /^\/portal(\/|$)/, /^\/public\//, /^\/health$/];
 /** Mounted on /api and /uploads: needs a session, and a custom header on changes (blocks cross-site forms). */
 export const requireStaff: RequestHandler = (req, _res, next) => {
   if (authDisabled()) return next();
-  if (req.baseUrl === '/api' && OPEN.some((r) => r.test(req.path))) return next();
+  if (req.baseUrl === '/api' && OPEN.some((r) => r.test(req.path))) {
+    // own-account routes under /auth need to know who is signed in (the rest of /auth is public)
+    const own = /^\/auth\/(profile|change-password)$/.test(req.path) ? sessionUser(req) : undefined;
+    if (!own) return next();
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.get('x-cl-request') !== '1') return next(new S.HttpError(403, 'Request blocked'));
+    return store.run(own.u, () => next());
+  }
   const found = sessionUser(req);
   if (!found) return next(new S.HttpError(401, 'Please sign in'));
   if (req.method !== 'GET' && req.method !== 'HEAD' && req.get('x-cl-request') !== '1') return next(new S.HttpError(403, 'Request blocked'));
@@ -149,6 +170,9 @@ export function grantableRole(role: unknown): User['role'] {
   if (r === 'Admin' && !authDisabled() && requestUser()?.role !== 'Admin') throw new S.HttpError(403, 'Only an Admin can add another Admin');
   return r;
 }
+
+/** True for an Admin (or when sign-in is turned off). */
+export const isAdminRequest = () => authDisabled() || requestUser()?.role === 'Admin';
 
 export const requireAdmin = () => {
   if (authDisabled()) return;
@@ -233,6 +257,8 @@ export function registerAuthRoutes(api: Router, h: Wrap, m: Wrap) {
     if (existing && (existing.status === 'invited' || existing.status === 'active')) throw bad('You are already on the team. Use the invitation in your email to set your password, or ask an Admin to send it again.');
     if (existing) Object.assign(existing, { name, passwordHash: await hashPassword(password), status: 'pending' });
     else db.users.push({ id: newId('usr'), name, email, role: 'Staff', status: 'pending', createdAt: now(), passwordHash: await hashPassword(password) });
+    const signedUp = db.users.find((x) => sameEmail(x.email, email));
+    audit('Signed up (waiting for approval)', signedUp, email, signedUp);
     S.commit();
     return { status: 'pending' };
   }));
@@ -247,19 +273,31 @@ export function registerAuthRoutes(api: Router, h: Wrap, m: Wrap) {
     const fail = new S.HttpError(401, 'The email or password is incorrect');
     if (!u || !u.passwordHash) {
       await hashPassword(password); // same timing whether or not the account exists
+      audit('Failed sign-in', u, `${email || '(no email)'}: ${u ? 'account has no password yet' : 'no account with this email'}`);
+      S.commit();
       if (u?.status === 'invited') throw new S.HttpError(401, 'Accept the invitation in your email to set your password first');
       throw fail;
+    }
+    if (u.lockedUntil && u.lockedUntil > now()) {
+      audit('Sign-in blocked: account locked', u, `${u.email}: too many failed attempts`);
+      S.commit();
     }
     if (u.lockedUntil && u.lockedUntil > now()) throw new S.HttpError(429, 'Too many failed attempts. Try again in a few minutes or reset your password.');
     if (!(await verifyPassword(password, u.passwordHash))) {
       u.failedLogins = (u.failedLogins || 0) + 1;
       if (u.failedLogins >= MAX_FAILED) u.lockedUntil = new Date(Date.now() + LOCK_MINUTES * 60_000).toISOString();
+      audit('Failed sign-in', u, `${u.email}: wrong password (attempt ${u.failedLogins})${u.lockedUntil && u.lockedUntil > now() ? `; locked for ${LOCK_MINUTES} minutes` : ''}`);
       S.commit();
       throw fail;
+    }
+    if (u.status !== 'active') {
+      audit('Failed sign-in', u, `${u.email}: account is ${u.status}`);
+      S.commit();
     }
     if (u.status === 'pending') throw new S.HttpError(403, 'Your sign-up is waiting for an Admin to approve it.');
     if (u.status !== 'active') throw new S.HttpError(403, 'This account is turned off. Contact your Admin.');
     startSession(req, res, u, req.body?.remember !== false);
+    audit('Signed in', u, `${u.email} from ${req.ip ?? 'unknown address'}`, u);
     S.commit();
     return { user: publicUser(u) };
   }));
@@ -268,6 +306,9 @@ export function registerAuthRoutes(api: Router, h: Wrap, m: Wrap) {
     const token = cookies(req)[SESSION_COOKIE];
     if (token) {
       const db = getDb();
+      const s = db.staffSessions.find((x) => x.tokenHash === hashToken(token));
+      const u = s && db.users.find((x) => x.id === s.userId);
+      if (u) audit('Signed out', u, u.email, u);
       db.staffSessions = db.staffSessions.filter((s) => s.tokenHash !== hashToken(token));
       S.commit();
     }
@@ -284,6 +325,7 @@ export function registerAuthRoutes(api: Router, h: Wrap, m: Wrap) {
       u.resetTokenHash = hashToken(token);
       u.resetExpiresAt = new Date(Date.now() + RESET_HOURS * 3600_000).toISOString();
       const url = `${unauthenticatedOrigin(req)}/reset-password/${token}`;
+      audit('Password reset requested', u, u.email, u);
       await sendStaffEmail(u.email!, 'Reset your Creatign Ledger password', `Hi ${u.name},\n\nWe received a request to reset your password. The link below works until ${fmtExpiry(u.resetExpiresAt)}. If you did not ask for this, you can ignore this email.`, { label: 'Reset Password', url });
       S.commit();
     }
@@ -303,6 +345,7 @@ export function registerAuthRoutes(api: Router, h: Wrap, m: Wrap) {
     u.passwordHash = await hashPassword(checkPassword(req.body?.password));
     u.resetTokenHash = undefined;
     u.resetExpiresAt = undefined;
+    audit('Password reset completed', u, `${u.email}: other sessions signed out`, u);
     endSessions(u.id);
     startSession(req, res, u, true);
     S.commit();
@@ -328,6 +371,7 @@ export function registerAuthRoutes(api: Router, h: Wrap, m: Wrap) {
     u.approvedAt ??= now();
     u.inviteTokenHash = undefined;
     u.inviteExpiresAt = undefined;
+    audit('Invitation accepted', u, `${u.email} joined as ${u.role}`, u);
     startSession(req, res, u, true);
     S.commit();
     return { user: publicUser(u) };
@@ -339,14 +383,25 @@ export function registerAuthRoutes(api: Router, h: Wrap, m: Wrap) {
     if (!u) throw new S.HttpError(401, 'Please sign in');
     const name = str(req.body?.name);
     if (!name) throw bad('Enter your name');
-    u.name = name.slice(0, 100);
+    if (name.length > 100) throw bad('The name is too long');
+    const before = u.name;
+    u.name = name;
+    if (before !== name) audit('Display name changed', u, `"${before}" to "${name}"`, u);
     return publicUser(u);
   }));
   api.post('/auth/change-password', h(async (req) => {
     const u = requestUser();
     if (!u) throw new S.HttpError(401, 'Please sign in');
-    if (!(await verifyPassword(String(req.body?.currentPassword || ''), u.passwordHash))) throw bad('The current password is incorrect');
-    u.passwordHash = await hashPassword(checkPassword(req.body?.newPassword));
+    if (!String(req.body?.currentPassword || '')) throw bad('Enter your current password');
+    if (!(await verifyPassword(String(req.body?.currentPassword || ''), u.passwordHash))) {
+      audit('Password change failed', u, `${u.email}: wrong current password`, u);
+      S.commit();
+      throw bad('The current password is incorrect');
+    }
+    const next = checkPassword(req.body?.newPassword);
+    if (await verifyPassword(next, u.passwordHash)) throw bad('Choose a new password that is different from the current one');
+    u.passwordHash = await hashPassword(next);
+    audit('Password changed', u, `${u.email}: other sessions signed out`, u);
     // sign out other browsers
     const token = cookies(req)[SESSION_COOKIE];
     const mine = getDb().staffSessions.find((s) => s.tokenHash === hashToken(token || ''));
@@ -376,6 +431,7 @@ export function registerAuthRoutes(api: Router, h: Wrap, m: Wrap) {
       db.users.push(u);
     } else Object.assign(u, { name, role, passwordHash: undefined });
     const r = await sendInvite(u, origin(req), requestUser()?.name);
+    audit('User invited', u, `${u.email} as ${u.role}`);
     S.commit();
     return { user: publicUser(u), inviteUrl: r.url, delivered: r.delivered };
   }));
@@ -392,25 +448,31 @@ export function registerAuthRoutes(api: Router, h: Wrap, m: Wrap) {
       if (u.status !== 'pending') throw bad('Only pending sign-ups can be approved');
       u.status = 'active';
       u.approvedAt = now();
+      audit('User approved', u, `${u.email} as ${u.role}`);
     } else if (action === 'deactivate') {
       if (me && me.id === u.id) throw bad('You cannot turn off your own account');
       if (u.role === 'Admin' && !otherAdmins) throw bad('Keep at least one active Admin');
       u.status = 'inactive';
       endSessions(u.id);
+      audit('User deactivated', u, `${u.email}: signed out everywhere`);
     } else if (action === 'activate') {
       u.status = u.passwordHash ? 'active' : 'invited';
+      audit('User activated', u, `${u.email} is now ${u.status}`);
     } else if (action === 'role') {
       const role = (['Admin', 'Staff', 'Timesheet Staff'] as const).find((r) => r === req.body?.role);
       if (!role) throw bad('Choose a role');
       if (u.role === 'Admin' && role !== 'Admin' && !otherAdmins) throw bad('Keep at least one active Admin');
+      if (u.role !== role) audit('Role changed', u, `${u.email}: ${u.role} to ${role}`);
       u.role = role;
     } else if (action === 'resend-invite') {
       if (!u.email) throw bad('Add an email address for this user first');
       if (u.passwordHash && u.status === 'active') throw bad('This person already has an account');
       const r = await sendInvite(u, origin(req), me?.name);
       out = { inviteUrl: r.url, delivered: r.delivered };
+      audit('Invitation sent again', u, u.email);
     } else if (action === 'sign-out') {
       endSessions(u.id);
+      audit('User signed out by an Admin', u, u.email);
     } else throw new S.HttpError(404, 'Unknown action');
     S.commit();
     return { user: publicUser(u), ...out };
@@ -424,5 +486,6 @@ export function registerAuthRoutes(api: Router, h: Wrap, m: Wrap) {
     // keep the record (it may already be on timesheets); it just can't sign in
     u.status = 'inactive';
     u.passwordHash = undefined;
+    audit('Sign-up rejected', u, u.email);
   }));
 }
