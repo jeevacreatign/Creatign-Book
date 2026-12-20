@@ -9,3 +9,5 @@ server/uploads/*
 *.log
 tests
 deploy/aws/*.json
+deploy/oracle/data
+deploy/oracle/.env
