@@ -1,0 +1,13 @@
+# Used only when COMPOSE_PROFILES=caddy (the VM has no other web server on ports 80/443).
+# Caddy gets and renews a free Let's Encrypt certificate for DOMAIN automatically.
+{
+	email {$ACME_EMAIL}
+}
+
+{$DOMAIN} {
+	encode zstd gzip
+	request_body {
+		max_size 110MB
+	}
+	reverse_proxy app:4000
+}

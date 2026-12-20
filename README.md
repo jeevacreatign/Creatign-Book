@@ -61,6 +61,10 @@ How it runs: the server loads the books into memory and writes changed rows befo
 
 **Tests** run against an in-memory copy by default. To run MySQL integration checks, set `MYSQL_TEST_URL` to a MySQL account that can create and drop databases; the suite uses a unique temporary schema and drops only that schema.
 
+## Deploying on Oracle Cloud (free)
+
+[docs/DEPLOY-ORACLE.md](docs/DEPLOY-ORACLE.md) runs the app, MySQL 8.4, HTTPS and daily backups on one Oracle Cloud Always Free VM with Docker Compose (`deploy/oracle`). It can share a VM with other apps.
+
 ## Deploying to AWS
 
 The AWS deployment scripts and [docs/DEPLOY-AWS.md](docs/DEPLOY-AWS.md) provision MySQL RDS and are compatible with this version.

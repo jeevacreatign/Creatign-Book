@@ -1,0 +1,118 @@
+# Creatign Ledger on one server (built for an Oracle Cloud Always Free VM, works on any Linux box).
+# Run everything from this folder: ./install.sh the first time, then `docker compose ...`.
+# All settings live in .env (see .env.example). Nothing here clashes with other apps on the VM:
+# the project name, network, data folder and published ports are all configurable.
+name: ${COMPOSE_PROJECT_NAME:-creatign-ledger}
+
+x-db-env: &db-env
+  DB_HOST: mysql
+  DB_PORT: "3306"
+  DB_NAME: creatign_ledger
+  DB_USER: ledger
+  DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env (run ./install.sh)}
+
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: creatign_ledger
+      MYSQL_USER: ledger
+      MYSQL_PASSWORD: ${DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?Set DB_ROOT_PASSWORD in .env (run ./install.sh)}
+      TZ: ${TZ:-Asia/Kolkata}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --skip-name-resolve
+      - --innodb-buffer-pool-size=${MYSQL_BUFFER_POOL:-256M}
+      # Saves ~200 MB of RAM on a VM shared with other apps.
+      - --performance-schema=OFF
+    volumes:
+      - ${DATA_DIR:-./data}/mysql:/var/lib/mysql
+    # No published port: only the app and the backup job can reach MySQL.
+    networks: [ledger]
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+
+  app:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    image: creatign-ledger:local
+    restart: unless-stopped
+    depends_on:
+      mysql: { condition: service_healthy }
+    environment:
+      <<: *db-env
+      NODE_ENV: production
+      PORT: "4000"
+      TZ: ${TZ:-Asia/Kolkata}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?Set ADMIN_EMAIL in .env}
+      APP_ORIGIN: ${APP_ORIGIN:-https://${DOMAIN}}
+      APP_SECRET: ${APP_SECRET:?Set APP_SECRET in .env (run ./install.sh)}
+      SEED_SAMPLES: "false"
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      COOKIE_SECURE: ${COOKIE_SECURE:-1}
+      UPLOAD_DIR: /data/uploads
+      GOOGLE_OAUTH_TOKEN_FILE: /data/google/google-mail.json
+      GOOGLE_OAUTH_REDIRECT_URI: ${GOOGLE_OAUTH_REDIRECT_URI:-https://${DOMAIN}/api/mail/google/callback}
+      GOOGLE_OAUTH_CLIENT_ID: ${GOOGLE_OAUTH_CLIENT_ID:-}
+      GOOGLE_OAUTH_CLIENT_SECRET: ${GOOGLE_OAUTH_CLIENT_SECRET:-}
+      OPENEXCHANGERATES_APP_ID: ${OPENEXCHANGERATES_APP_ID:-}
+      FRED_API_KEY: ${FRED_API_KEY:-}
+    # Published on localhost only, so an existing nginx/Caddy on the VM can proxy to it.
+    # The bundled Caddy (profile "caddy") talks to the app over the private network instead.
+    ports:
+      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-4010}:4000"
+    volumes:
+      - ${DATA_DIR:-./data}/app:/data
+    networks: [ledger]
+    # Gives the app time to finish database writes on stop. Only ever run one copy.
+    stop_grace_period: 30s
+
+  caddy:
+    image: caddy:2
+    profiles: [caddy]
+    restart: unless-stopped
+    depends_on: [app]
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
+      ACME_EMAIL: ${ACME_EMAIL:-${ADMIN_EMAIL}}
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${HTTPS_PORT:-443}:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${DATA_DIR:-./data}/caddy/data:/data
+      - ${DATA_DIR:-./data}/caddy/config:/config
+    networks: [ledger]
+
+  backup:
+    image: mysql:8.4
+    restart: unless-stopped
+    # Runs as your VM login (set by install.sh) so you can read the backup files without sudo.
+    user: "${BACKUP_UID:-1000}:${BACKUP_GID:-1000}"
+    depends_on:
+      mysql: { condition: service_healthy }
+    entrypoint: ["bash", "/scripts/backup-loop.sh"]
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PWD: ${DB_ROOT_PASSWORD}
+      TZ: ${TZ:-Asia/Kolkata}
+      BACKUP_TIME: ${BACKUP_TIME:-02:30}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    volumes:
+      - ./scripts:/scripts:ro
+      - ${DATA_DIR:-./data}/backups:/backups
+      - ${DATA_DIR:-./data}/app:/appdata:ro
+    networks: [ledger]
+
+networks:
+  ledger:
+    name: ${COMPOSE_PROJECT_NAME:-creatign-ledger}
