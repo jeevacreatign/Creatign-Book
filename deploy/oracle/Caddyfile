@@ -1,0 +1,10 @@
+# Caddy gets and renews the HTTPS certificate for this address by itself.
+{$LEDGER_DOMAIN} {
+	encode zstd gzip
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+	reverse_proxy app:4000
+}

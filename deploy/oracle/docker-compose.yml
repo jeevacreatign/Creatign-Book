@@ -1,0 +1,48 @@
+# Creatign Ledger on an Oracle Cloud VM.
+#   Browser ──HTTPS──► Caddy (ports 80/443, free Let's Encrypt certificate)
+#                        └──► app (port 4000, inside Docker only) ──TLS──► Oracle managed MySQL (private subnet)
+# Attachments and restore safety copies live in /srv/ledger on the VM.
+# Run from deploy/oracle:  docker compose up -d --build   (update.sh does this for you)
+name: creatign-ledger
+services:
+  app:
+    build:
+      context: ../..
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      PORT: "4000"
+      UPLOAD_DIR: /data/uploads
+      BACKUP_DIR: /data/backups
+      TRUST_PROXY: "1"
+      COOKIE_SECURE: "1"
+    volumes:
+      - /srv/ledger/uploads:/data/uploads
+      - /srv/ledger/backups:/data/backups
+    expose:
+      - "4000"
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [app]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      LEDGER_DOMAIN: ${LEDGER_DOMAIN:-ledger.creatign.in}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+
+volumes:
+  caddy-data:
+  caddy-config:

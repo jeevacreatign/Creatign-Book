@@ -132,11 +132,15 @@ let pool: Pool | undefined;
  * TLS for the MySQL connection, from DATABASE_SSL:
  *   rds      verify the server with the Amazon RDS certificate authorities (use this on AWS RDS)
  *   true     verify with the system certificate authorities
+ *   encrypt  encrypt the connection without checking the certificate. Only for a database
+ *            reachable solely inside a private network, such as Oracle Cloud's managed MySQL
+ *            (HeatWave) in a private subnet, whose certificate is self-signed.
  *   (unset)  no TLS, for a local server
  */
 export function sslOption(mode = process.env.DATABASE_SSL?.trim().toLowerCase()) {
   if (!mode || mode === 'false' || mode === '0' || mode === 'off') return undefined;
   if (mode === 'rds' || mode === 'amazon rds') return { ca: awsCaBundle.ca, rejectUnauthorized: true };
+  if (mode === 'encrypt') return { rejectUnauthorized: false };
   return { rejectUnauthorized: true };
 }
 

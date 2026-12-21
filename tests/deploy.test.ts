@@ -29,6 +29,7 @@ describe('database connection settings', () => {
     expect(rds.rejectUnauthorized).toBe(true);
     expect(rds.ca.length).toBeGreaterThan(10);
     expect(sslOption('true')).toEqual({ rejectUnauthorized: true });
+    expect(sslOption('encrypt')).toEqual({ rejectUnauthorized: false });
   });
 
   it('uses MySQL when configured and keeps explicit in-memory mode for tests', async () => {

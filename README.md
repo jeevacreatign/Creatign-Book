@@ -8,6 +8,8 @@ Accounting and billing for **Creatign** (Tamil Nadu, India): items, clients and 
 
 The architecture, every entity and the double-entry posting rules are documented in [docs/SCHEMA.md](docs/SCHEMA.md).
 
+Hosting: [docs/DEPLOY-ORACLE.md](docs/DEPLOY-ORACLE.md) runs it on Oracle Cloud's free tier at ledger.creatign.in (current setup); [docs/DEPLOY-AWS.md](docs/DEPLOY-AWS.md) is the earlier AWS setup.
+
 ## Tech stack
 
 | Layer | Tools |
