@@ -45,7 +45,8 @@ if [ ! -f "$ENV_FILE" ]; then
   read -r -p "Owner email (only this address can create the first Admin) [info@creatign.in]: " OWNER
   OWNER="${OWNER:-info@creatign.in}"
 
-  LEDGER_PASS="$(openssl rand -base64 24 | tr -d '/+=' | cut -c1-28)"
+  # Oracle's MySQL password policy needs upper and lower case, a digit and a symbol.
+  LEDGER_PASS="$(openssl rand -hex 12)-Lg7_$(openssl rand -hex 4)"
   APP_SECRET="$(openssl rand -hex 32)"
 
   echo "==> Creating the creatign_ledger database and its own user"
