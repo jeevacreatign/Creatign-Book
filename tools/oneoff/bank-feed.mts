@@ -84,6 +84,23 @@ const backupFile = path.join(dir, `before-bank-feed-${new Date().toISOString().r
 fs.writeFileSync(backupFile, JSON.stringify(await call('GET', '/admin/backup')));
 console.log(`Backup saved: ${backupFile}`);
 
+// An account id written into the spec from a test copy can differ on the live books (an account
+// another tool created there gets its own id). spec.accountIdsByName maps such an id to the
+// account's name; every use of the id in the spec is swapped for the live account's id.
+if (spec.accountIdsByName) {
+  const live = (await call('GET', '/accounts')) as { id: string; name: string }[];
+  const swap = new Map<string, string>();
+  for (const [oldId, name] of Object.entries(spec.accountIdsByName as Record<string, string>)) {
+    const hit = live.filter((a) => a.name.trim().toLowerCase() === name.trim().toLowerCase());
+    if (hit.length !== 1) await finish(1, `Stopped: expected one account named "${name}" but found ${hit.length}. Nothing was changed.`);
+    if (hit[0].id !== oldId) swap.set(oldId, hit[0].id);
+  }
+  const walk = (o: unknown): unknown =>
+    typeof o === 'string' ? (swap.get(o) ?? o) : Array.isArray(o) ? o.map(walk) : o && typeof o === 'object' ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, walk(v)])) : o;
+  Object.assign(spec, walk(spec));
+  for (const [a, b] of swap) console.log(`Using live account id ${b} for ${a}`);
+}
+
 const keys = new Map<string, string>();
 const ref = (r?: Ref) => {
   if (!r) return undefined;
