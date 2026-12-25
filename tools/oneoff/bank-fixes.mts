@@ -10,7 +10,7 @@
 //  3. re-books listed statement lines: each line is found by account, date, amount and a piece of
 //     its description; what it was booked as is removed (a client payment only if no invoice uses
 //     it) and the line is booked again as the spec says,
-//  4. applies listed existing payments to invoices and posts listed journals,
+//  4. applies listed existing payments to invoices, records listed expenses and posts listed journals,
 //  5. checks that bank balances, the tax accounts and any listed account balances are as expected;
 //     on any failure the backup is restored, so the books end exactly as they were.
 //
@@ -36,6 +36,7 @@ type Spec = {
   invoices?: { number: string; contact: Ref; date: string; subject?: string; notes?: string; lines: { name: string; description?: string; rate: number; taxId: string; account?: Ref }[] }[];
   relines?: { line: LineRef; action: Action }[];
   applyPayments?: { line: LineRef; allocations: Alloc[] }[];
+  expenses?: { date: string; account: Ref; amount: number; paidThrough: Ref; notes?: string; reference?: string }[];
   journals?: { date: string; notes: string; lines: { account: Ref; debit?: number; credit?: number }[] }[];
   expectBalances?: { account: Ref; date: string; balance: number }[];
   taxAccountsUnchanged?: Ref[];
@@ -221,6 +222,14 @@ try {
     const { invoices: _i, journals: _j, contact: _c, contactName: _n, ...body } = p;
     await call('PUT', `/payments-received/${p.id}`, { ...body, allocations: await allocs(p.contactId, x.allocations) });
     log.push(`${l.date} payment of ${money(l.deposit)} applied to ${x.allocations.map((a) => a.number).join(', ')}`);
+  }
+  if (spec.expenses?.length) {
+    let total = 0;
+    for (const x of spec.expenses) {
+      await call('POST', '/expenses', { date: x.date, accountId: acc(x.account), amount: x.amount, paidThroughAccountId: acc(x.paidThrough), notes: x.notes, invoiceNumber: x.reference });
+      total += x.amount;
+    }
+    log.push(`Recorded ${spec.expenses.length} expenses for ${money(r2(total))}`);
   }
   for (const [i, j] of (spec.journals ?? []).entries()) {
     const notes = i === 0 ? `${j.notes} [${spec.marker}]` : j.notes;
