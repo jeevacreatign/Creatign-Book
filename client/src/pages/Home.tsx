@@ -15,9 +15,16 @@ const SERIES_1 = '#2c3b56';
 const SERIES_2 = '#c99a3a';
 
 interface Aging { total: number; current: number; overdue: number; buckets: Record<string, number> }
+interface GstMonth { key: string; label: string; from: string; to: string; partial: boolean; output: number; input: number; net: number; dueDate: string }
+interface YearTotals { income: number; expense: number; profit: number }
 interface Dash {
   receivables: Aging;
   payables: Aging;
+  gst: { lastMonth: GstMonth; thisMonth: GstMonth };
+  years: {
+    years: { label: string; from: string; to: string; current: boolean; income: number; expense: number; profit: number }[];
+    toDate: { through: string; lastYearThrough: string; current: YearTotals; previous: YearTotals; change: { income: number | null; expense: number | null; profit: number | null } };
+  };
   cashFlow: { range: { from: string; to: string }; opening: number; incoming: number; outgoing: number; closing: number; series: { month: string; incoming: number; outgoing: number; balance: number }[] };
   incomeExpense: { totalIncome: number; totalExpense: number; series: { month: string; income: number; expense: number }[] };
   topExpenses: { items: { name: string; amount: number }[] };
@@ -122,6 +129,116 @@ function ChartTip({ active, payload, label }: { active?: boolean; payload?: { na
   );
 }
 
+function GstColumn({ m, title }: { m: GstMonth; title: string }) {
+  const credit = m.net < 0;
+  return (
+    <div className="space-y-2">
+      <div>
+        <div className="text-xs font-medium uppercase tracking-wide text-slate-500">{title}</div>
+        <div className="text-[13px] text-slate-600">
+          {m.label}
+          {m.partial ? ` (to ${fmtDate(m.to)})` : ''}
+        </div>
+      </div>
+      <div className="flex justify-between text-[13px]">
+        <span className="text-slate-500">GST on sales</span>
+        <span className="tabular-nums">{money(m.output)}</span>
+      </div>
+      <div className="flex justify-between text-[13px]">
+        <span className="text-slate-500">Input tax credit</span>
+        <span className="tabular-nums">- {money(m.input)}</span>
+      </div>
+      <div className="flex items-baseline justify-between border-t border-slate-100 pt-2">
+        <span className="text-[13px] font-medium">{credit ? 'Credit to carry forward' : 'GST payable'}</span>
+        <span className={clsx('text-base font-semibold tabular-nums', credit ? 'text-emerald-700' : 'text-slate-900')}>{money(Math.abs(m.net))}</span>
+      </div>
+      <div className="text-xs text-slate-500">Return (GSTR-3B) due {fmtDate(m.dueDate)}</div>
+    </div>
+  );
+}
+
+function GstCard({ gst }: { gst: Dash['gst'] }) {
+  return (
+    <Card title="GST Payable" action={<Link to="/reports" className="text-xs text-brand-600 hover:underline">GST reports</Link>}>
+      <div className="grid gap-6 sm:grid-cols-2">
+        <GstColumn m={gst.lastMonth} title="Last month" />
+        <GstColumn m={gst.thisMonth} title="This month so far" />
+      </div>
+      <p className="mt-4 text-xs text-slate-400">From invoices, credit notes, bills and expenses in the books. Credit carried forward from earlier months is not included.</p>
+    </Card>
+  );
+}
+
+function Change({ v, good = 'up' }: { v: number | null; good?: 'up' | 'down' }) {
+  if (v == null) return <span className="text-slate-400">–</span>;
+  const better = good === 'up' ? v >= 0 : v <= 0;
+  return (
+    <span className={clsx('tabular-nums', better ? 'text-emerald-700' : 'text-red-600')}>
+      {v >= 0 ? '▲' : '▼'} {Math.abs(v).toFixed(1)}%
+    </span>
+  );
+}
+
+function YearsCard({ data, axis }: { data: Dash['years']; axis: { fontSize: number; fill: string } }) {
+  const t = data.toDate;
+  const cur = data.years[data.years.length - 1];
+  return (
+    <Card title="Year on Year">
+      <div className="mb-3 rounded-md bg-slate-50 px-3 py-2 text-[13px]">
+        <div className="mb-1 text-xs text-slate-500">
+          {cur?.label} to date vs same period last year (to {fmtDate(t.lastYearThrough)})
+        </div>
+        <div className="grid grid-cols-3 gap-2">
+          {([['Income', 'income', 'up'], ['Expenses', 'expense', 'down'], ['Profit', 'profit', 'up']] as const).map(([lbl, k, good]) => (
+            <div key={k}>
+              <div className="text-xs text-slate-500">{lbl}</div>
+              <div className="font-semibold tabular-nums">{money(t.current[k])}</div>
+              <div className="text-xs">
+                <Change v={t.change[k]} good={good} /> <span className="text-slate-400">from {compact(t.previous[k])}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="h-48">
+        <ResponsiveContainer>
+          <BarChart data={data.years} barGap={2} margin={{ left: 0, right: 8, top: 4 }}>
+            <CartesianGrid vertical={false} stroke="#eef2f7" />
+            <XAxis dataKey="label" tick={axis} tickLine={false} axisLine={{ stroke: '#cbd5e1' }} />
+            <YAxis tick={axis} tickFormatter={compact} tickLine={false} axisLine={false} width={48} />
+            <Tooltip content={<ChartTip />} cursor={{ fill: '#f1f5f9' }} />
+            <Bar dataKey="income" name="Income" fill={SERIES_1} radius={[4, 4, 0, 0]} maxBarSize={22} />
+            <Bar dataKey="expense" name="Expenses" fill={SERIES_2} radius={[4, 4, 0, 0]} maxBarSize={22} />
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+      <table className="table mt-2">
+        <thead>
+          <tr>
+            <th>Year</th>
+            <th className="text-right">Income</th>
+            <th className="text-right">Expenses</th>
+            <th className="text-right">Profit</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.years.map((y) => (
+            <tr key={y.label}>
+              <td>
+                {y.label}
+                {y.current ? <span className="text-xs text-slate-400"> (to date)</span> : ''}
+              </td>
+              <td className="text-right tabular-nums">{money(y.income)}</td>
+              <td className="text-right tabular-nums">{money(y.expense)}</td>
+              <td className={clsx('text-right font-medium tabular-nums', y.profit < 0 ? 'text-red-600' : 'text-emerald-700')}>{money(y.profit)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </Card>
+  );
+}
+
 function Dashboard() {
   const navigate = useNavigate();
   const [cashPeriod, setCashPeriod] = useState<PeriodKey>('this_fiscal_year');
@@ -135,6 +252,9 @@ function Dashboard() {
     <div className="grid gap-4 p-5 xl:grid-cols-2">
       <AgingCard title="Total Receivables" data={data.receivables} newTo="/sales/invoices/new" newLabel="New" listTo="/sales/invoices" />
       <AgingCard title="Total Payables" data={data.payables} newTo="/purchases/bills/new" newLabel="New" listTo="/purchases/bills" />
+
+      <GstCard gst={data.gst} />
+      <YearsCard data={data.years} axis={axis} />
 
       <Card title="Cash Flow" className="xl:col-span-2" action={<PeriodPicker value={cashPeriod} onChange={setCashPeriod} />}>
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_220px]">

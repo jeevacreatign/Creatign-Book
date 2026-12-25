@@ -2,6 +2,7 @@
 import { baseView } from './fx';
 import { isUnposted } from '../shared/approval';
 import { ACCOUNT_IDS as A, DOC_META } from '../shared/docmeta';
+import { GST_ACCOUNTS } from '../shared/gst';
 import { daysBetween, monthsIn, periodRange, round2, today, type PeriodKey } from '../shared/format';
 import type { Account, Contact, Database, Journal } from '../shared/types';
 import { getDb } from './db';
@@ -150,11 +151,95 @@ export function dashboard(params: { cashPeriod?: PeriodKey; incomePeriod?: Perio
   return {
     receivables,
     payables,
+    gst: gstSummary(db),
+    years: yearComparison(db, fy),
     cashFlow: { range: cashRange, opening: round2(opening), incoming, outgoing, closing: round2(opening + incoming - outgoing), series: cashSeries },
     incomeExpense: { range: ieRange, basis, totalIncome: sum(ieSeries.map((s) => s.income)), totalExpense: sum(ieSeries.map((s) => s.expense)), series: ieSeries },
     topExpenses: { range: exRange, items: topExpenses },
     banks,
     projects,
+  };
+}
+
+// --------------------------------------------------------------- dashboard: GST and years
+
+const iso = (y: number, m: number, d: number) => `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+const lastDay = (y: number, m: number) => new Date(y, m, 0).getDate();
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+/**
+ * GST for last month and this month so far, from what the ledger posted to the output and input
+ * tax accounts: output tax on sales (less credit notes) minus input tax credit on purchases. The
+ * monthly return (GSTR-3B) for a month is due on the 20th of the next month. Credit carried
+ * forward from earlier months is not counted here.
+ */
+export function gstSummary(db: Database, ref = today()) {
+  const out = new Set<string>(Object.values(GST_ACCOUNTS.output));
+  const inp = new Set<string>(Object.values(GST_ACCOUNTS.input));
+  const [ry, rm] = ref.split('-').map(Number);
+  const month = (y: number, m: number, partial: boolean) => {
+    const from = iso(y, m, 1);
+    const to = partial ? ref : iso(y, m, lastDay(y, m));
+    let output = 0;
+    let input = 0;
+    for (const j of db.journals) {
+      if (j.date < from || j.date > to) continue;
+      for (const l of j.lines) {
+        if (out.has(l.accountId)) output += l.credit - l.debit;
+        if (inp.has(l.accountId)) input += l.debit - l.credit;
+      }
+    }
+    const due = m === 12 ? iso(y + 1, 1, 20) : iso(y, m + 1, 20);
+    return { key: from.slice(0, 7), label: `${MONTHS[m - 1]} ${y}`, from, to, partial, output: round2(output), input: round2(input), net: round2(output - input), dueDate: due };
+  };
+  const prev = rm === 1 ? month(ry - 1, 12, false) : month(ry, rm - 1, false);
+  return { lastMonth: prev, thisMonth: month(ry, rm, true) };
+}
+
+/** Income, expenses and profit for each financial year with entries, and this year to date against the same dates last year. */
+export function yearComparison(db: Database, fyStart = 4, ref = today()) {
+  const accs = accountMap(db);
+  const totals = (from: string, to: string) => {
+    let income = 0;
+    let expense = 0;
+    for (const j of db.journals) {
+      if (j.date < from || j.date > to) continue;
+      for (const l of j.lines) {
+        const a = accs.get(l.accountId);
+        if (a?.type === 'income') income += l.credit - l.debit;
+        if (a?.type === 'expense') expense += l.debit - l.credit;
+      }
+    }
+    return { income: round2(income), expense: round2(expense), profit: round2(income - expense) };
+  };
+  const [ry, rm] = ref.split('-').map(Number);
+  const curStart = rm >= fyStart ? ry : ry - 1;
+  const first = db.journals.reduce((m, j) => (j.date < m ? j.date : m), ref);
+  const [fy0, fm0] = first.split('-').map(Number);
+  const firstStart = Math.max(fm0 >= fyStart ? fy0 : fy0 - 1, curStart - 9);
+  const label = (y: number) => (fyStart === 1 ? String(y) : `FY ${String(y).slice(2)}-${String(y + 1).slice(2)}`);
+  const start = (y: number) => iso(y, fyStart, 1);
+  const end = (y: number) => (fyStart === 1 ? iso(y, 12, 31) : iso(y + 1, fyStart - 1, lastDay(y + 1, fyStart - 1)));
+  const years = [];
+  for (let y = firstStart; y <= curStart; y++) {
+    const current = y === curStart;
+    years.push({ label: label(y), from: start(y), to: current ? ref : end(y), current, ...totals(start(y), current ? ref : end(y)) });
+  }
+  // same span last year (29 Feb falls back to 28 Feb)
+  const [, mm, dd] = ref.split('-').map(Number);
+  const lyTo = iso(ry - 1, mm, Math.min(dd, lastDay(ry - 1, mm)));
+  const pct = (a: number, b: number) => (b === 0 ? null : round2(((a - b) / Math.abs(b)) * 100));
+  const now = totals(start(curStart), ref);
+  const before = totals(start(curStart - 1), lyTo);
+  return {
+    years,
+    toDate: {
+      through: ref,
+      lastYearThrough: lyTo,
+      current: now,
+      previous: before,
+      change: { income: pct(now.income, before.income), expense: pct(now.expense, before.expense), profit: pct(now.profit, before.profit) },
+    },
   };
 }
 
