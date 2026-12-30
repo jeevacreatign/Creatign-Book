@@ -12,6 +12,7 @@ import { documentImportHeaders, parseDocumentImport } from '@shared/documentImpo
 import { api, qs, useAction, useApi } from '../../api';
 import { useBoot } from '../../lib/app';
 import { toast } from '../../lib/toast';
+import { downloadBlob, elementToPdf, pdfFileName } from '../../lib/pdf';
 import { Field, Modal, PageHeader, Select, Spinner, clsx } from '../../components/ui';
 import { DocumentPreview, ReceiptPreview } from '../../components/DocumentPreview';
 import { TemplatesSettings, useDocTemplate } from '../../components/pdf/Customize';
@@ -530,10 +531,55 @@ export function AppPlaceholder({ app }: { app: 'payroll' | 'payments' }) {
 
 // ------------------------------------------------------------ print & share
 
-function useAutoPrint(ready: boolean) {
+function useAutoPrint(ready: boolean, title: string, content: React.RefObject<HTMLDivElement>) {
   const [search] = useSearchParams();
+  // The browser offers the page title as the file name in Print > Save as PDF.
   useEffect(() => {
-    if (!ready || search.get('auto') !== '1') return;
+    if (!title) return;
+    const before = document.title;
+    document.title = title;
+    let parentBefore: string | undefined;
+    try {
+      if (window.parent !== window) {
+        parentBefore = window.parent.document.title;
+        window.parent.document.title = title;
+      }
+    } catch {
+      /* not same origin */
+    }
+    const restore = () => {
+      document.title = before;
+      try {
+        if (parentBefore !== undefined) window.parent.document.title = parentBefore;
+      } catch {
+        /* ignore */
+      }
+    };
+    window.addEventListener('afterprint', restore);
+    return () => {
+      window.removeEventListener('afterprint', restore);
+      restore();
+    };
+  }, [title]);
+  useEffect(() => {
+    if (!ready) return;
+    if (search.get('pdf') === '1') {
+      // Draw the document into a PDF file; hand it to the page that asked, or download it here.
+      const t = setTimeout(async () => {
+        const toParent = (msg: object) => window.parent !== window && window.parent.postMessage({ type: 'creatign-pdf', ...msg }, window.location.origin);
+        try {
+          if (!content.current) throw new Error('Nothing to export');
+          const blob = await elementToPdf(content.current);
+          const fileName = pdfFileName(title || 'document');
+          if (window.parent !== window) toParent({ ok: true, blob, fileName });
+          else downloadBlob(blob, fileName);
+        } catch (e) {
+          toParent({ ok: false, error: e instanceof Error ? e.message : String(e) });
+        }
+      }, 600);
+      return () => clearTimeout(t);
+    }
+    if (search.get('auto') !== '1') return;
     // ?back=1: opened in the same tab (iPhone / iPad), so return to the page it came from afterwards.
     const goBack = () => window.history.length > 1 && window.history.back();
     if (search.get('back') === '1') window.addEventListener('afterprint', goBack, { once: true });
@@ -542,20 +588,33 @@ function useAutoPrint(ready: boolean) {
       clearTimeout(t);
       window.removeEventListener('afterprint', goBack);
     };
-  }, [ready, search]);
+  }, [ready, search, title, content]);
 }
 
-function PrintShell({ children, ready }: { children: React.ReactNode; ready: boolean }) {
-  useAutoPrint(ready);
+function PrintShell({ children, ready, title = '' }: { children: React.ReactNode; ready: boolean; title?: string }) {
+  const content = useRef<HTMLDivElement>(null);
+  const [busy, setBusy] = useState(false);
+  useAutoPrint(ready, title, content);
+  async function download() {
+    if (!content.current) return;
+    setBusy(true);
+    try {
+      downloadBlob(await elementToPdf(content.current), pdfFileName(title || 'document'));
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <div className="min-h-full bg-slate-100 px-4 py-8 print:bg-white print:p-0">
-      <div className="no-print mx-auto mb-4 flex max-w-[900px] items-center justify-between text-[13px] text-slate-600">
-        <span>Use your browser's “Save as PDF” destination to download a PDF.</span>
-        <button className="btn-primary" onClick={() => window.print()}>
-          Print / Save as PDF
+      <div className="no-print mx-auto mb-4 flex max-w-[900px] items-center justify-end gap-2 text-[13px] text-slate-600">
+        <button className="btn-secondary" disabled={!ready || busy} onClick={download}>
+          {busy ? 'Making PDF…' : 'Download PDF'}
+        </button>
+        <button className="btn-primary" disabled={!ready} onClick={() => window.print()}>
+          Print
         </button>
       </div>
-      {children}
+      <div ref={content}>{children}</div>
     </div>
   );
 }
@@ -566,7 +625,7 @@ export function PrintDoc() {
   const { organization, preferences } = useBoot();
   const { data } = useApi<TxnDoc & { contact?: Contact }>(`/docs/${id}`);
   const template = useDocTemplate(data?.kind || 'invoice', search.get('template') || data?.templateId);
-  return <PrintShell ready={!!data}>{data ? <DocumentPreview doc={data} org={organization} contact={data.contact} template={template} preferences={preferences} ribbon={false} /> : <Spinner />}</PrintShell>;
+  return <PrintShell ready={!!data} title={data?.number || ''}>{data ? <DocumentPreview doc={data} org={organization} contact={data.contact} template={template} preferences={preferences} ribbon={false} /> : <Spinner />}</PrintShell>;
 }
 
 export function PrintPayment({ made }: { made?: boolean }) {
@@ -576,7 +635,7 @@ export function PrintPayment({ made }: { made?: boolean }) {
   const { data } = useApi<(PaymentReceived | PaymentMade) & { contact?: Contact; invoices?: { amount: number; doc?: TxnDoc }[]; bills?: { amount: number; doc?: TxnDoc }[] }>(made ? `/payments-made/${id}` : `/payments-received/${id}`);
   const template = useDocTemplate('payment', search.get('template') || undefined);
   const rows = (data?.invoices || data?.bills || []).filter((x) => x.doc).map((x) => ({ number: x.doc!.number, date: x.doc!.date, total: x.doc!.total, amount: x.amount }));
-  return <PrintShell ready={!!data}>{data ? <ReceiptPreview payment={data} org={organization} contact={data.contact} kind={made ? 'made' : 'received'} rows={rows} template={template} /> : <Spinner />}</PrintShell>;
+  return <PrintShell ready={!!data} title={data ? `${made ? 'Payment Made' : 'Payment Receipt'} ${data.number}` : ''}>{data ? <ReceiptPreview payment={data} org={organization} contact={data.contact} kind={made ? 'made' : 'received'} rows={rows} template={template} /> : <Spinner />}</PrintShell>;
 }
 
 /** Printable expense voucher. */
@@ -587,7 +646,7 @@ export function PrintExpense() {
   const acct = (a?: string) => accounts.find((x) => x.id === a)?.name || '';
   const lines = e ? (e.itemized && e.lines.length ? e.lines.map((l) => ({ account: acct(l.accountId), notes: l.notes, amount: l.amount })) : [{ account: e.isMileage ? `Mileage (${e.distance} km @ ${money(e.ratePerKm)})` : e.accountName || acct(e.accountId), notes: e.notes, amount: e.amount }]) : [];
   return (
-    <PrintShell ready={!!e}>
+    <PrintShell ready={!!e} title={e ? `Expense ${e.date}${e.invoiceNumber ? ` ${e.invoiceNumber}` : ''}` : ''}>
       {!e ? (
         <Spinner />
       ) : (
@@ -658,5 +717,5 @@ export function PrintStatement() {
   const { organization } = useBoot();
   const { data: c } = useApi<Contact>(`/contacts/${id}`);
   const { data: s } = useApi<Parameters<typeof StatementView>[0]['s']>(`/contacts/${id}/statement${qs(Object.fromEntries(search.entries()))}`);
-  return <PrintShell ready={!!(c && s)}>{c && s ? <StatementView c={c} s={s} org={organization} /> : <Spinner />}</PrintShell>;
+  return <PrintShell ready={!!(c && s)} title={c ? `Statement - ${c.displayName}` : ''}>{c && s ? <StatementView c={c} s={s} org={organization} /> : <Spinner />}</PrintShell>;
 }

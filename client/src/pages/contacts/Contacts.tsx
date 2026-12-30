@@ -704,7 +704,7 @@ function Statement({ c }: { c: Row }) {
           <button className="btn-secondary" onClick={() => printPage(printUrl)}>
             <Printer size={14} /> Print
           </button>
-          <button className="btn-secondary" onClick={() => printPage(printUrl)}>
+          <button className="btn-secondary" onClick={() => printPage(printUrl, { pdf: true, onError: (m) => toast.error(`PDF failed: ${m}`) })}>
             <FileText size={14} /> PDF
           </button>
           <button className="btn-primary" onClick={() => setEmailOpen(true)}>

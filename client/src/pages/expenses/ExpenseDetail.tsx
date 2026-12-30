@@ -13,6 +13,7 @@ import { MakeRecurringDrawer, ReceiptDrop, TagChips } from './parts';
 import { TaxRows } from '../../components/gst';
 import { isIntraState, stateLabel, taxLabel, treatmentLabel } from '@shared/gst';
 import { printPage } from '../../lib/print';
+import { toast } from '../../lib/toast';
 
 export type ExpenseRow = Expense & { accountName?: string; paidThroughName?: string; vendorName?: string; customerName?: string };
 export type ExpenseDetailData = ExpenseRow & {
@@ -263,7 +264,7 @@ function ExpenseDetailPane() {
           </ToolbarBtn>
         )}
         <Dropdown button={() => <ToolbarBtn icon={<FileText size={14} />}>PDF/Print <ChevronDown size={12} /></ToolbarBtn>}>
-          <MenuItem icon={<FileText size={13} />} onClick={() => printPage(`/print/expense/${e.id}`)}>
+          <MenuItem icon={<FileText size={13} />} onClick={() => printPage(`/print/expense/${e.id}`, { pdf: true, onError: (m) => toast.error(`PDF failed: ${m}`) })}>
             PDF
           </MenuItem>
           <MenuItem icon={<Printer size={13} />} onClick={() => printPage(`/print/expense/${e.id}`)}>

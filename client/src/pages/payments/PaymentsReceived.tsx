@@ -516,7 +516,7 @@ function DetailView() {
               </MenuItem>
             </Dropdown>
             <Dropdown button={() => <Tb icon={<FileText size={14} />}>PDF/Print <ChevronDown size={12} /></Tb>}>
-              <MenuItem icon={<FileText size={13} />} onClick={() => printPage(`/print/payment/${p.id}?template=${tpl.id}`)}>
+              <MenuItem icon={<FileText size={13} />} onClick={() => printPage(`/print/payment/${p.id}?template=${tpl.id}`, { pdf: true, onError: (m) => toast.error(`PDF failed: ${m}`) })}>
                 PDF
               </MenuItem>
               <MenuItem icon={<Printer size={13} />} onClick={() => printPage(`/print/payment/${p.id}?template=${tpl.id}`)}>

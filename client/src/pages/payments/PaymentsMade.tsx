@@ -407,7 +407,7 @@ function DetailView() {
               Send Email
             </Tb>
             <Dropdown button={() => <Tb icon={<FileText size={14} />}>PDF/Print <ChevronDown size={12} /></Tb>}>
-              <MenuItem icon={<FileText size={13} />} onClick={() => printPage(`/print/payment-made/${p.id}`)}>PDF</MenuItem>
+              <MenuItem icon={<FileText size={13} />} onClick={() => printPage(`/print/payment-made/${p.id}`, { pdf: true, onError: (m) => toast.error(`PDF failed: ${m}`) })}>PDF</MenuItem>
               <MenuItem icon={<Printer size={13} />} onClick={() => printPage(`/print/payment-made/${p.id}`)}>Print</MenuItem>
             </Dropdown>
             {p.status === 'paid' && p.unusedAmount > 0 && (

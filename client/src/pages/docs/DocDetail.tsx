@@ -17,6 +17,7 @@ import { CustomizeMenu, useDocTemplate } from '../../components/pdf/Customize';
 import { TaxRows } from '../../components/gst';
 import { isIntraState, taxLabel, treatmentLabel } from '@shared/gst';
 import { printPage } from '../../lib/print';
+import { toast } from '../../lib/toast';
 
 type Related = {
   quote?: TxnDoc;
@@ -407,7 +408,7 @@ export function DocDetail({ kind }: { kind: DocKind }) {
         )}
         {!meta.recurring && (
           <Dropdown button={() => <ToolbarBtn icon={<FileText size={14} />}>PDF/Print <ChevronDown size={12} /></ToolbarBtn>}>
-            <MenuItem icon={<FileText size={13} />} onClick={() => printPage(`/print/doc/${d.id}`)}>
+            <MenuItem icon={<FileText size={13} />} onClick={() => printPage(`/print/doc/${d.id}`, { pdf: true, onError: (m) => toast.error(`PDF failed: ${m}`) })}>
               PDF
             </MenuItem>
             <MenuItem icon={<Printer size={13} />} onClick={() => printPage(`/print/doc/${d.id}`)}>
