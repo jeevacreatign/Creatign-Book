@@ -405,7 +405,7 @@ export function DocForm({ kind }: { kind: DocKind }) {
                   <th className="w-24 px-2 py-2 text-right font-semibold">Quantity</th>
                   <th className="w-32 px-2 py-2 text-right font-semibold">Rate</th>
                   {ui.lineDiscount && <th className="w-24 px-2 py-2 text-right font-semibold">Discount</th>}
-                  {!sales && <th className="w-40 px-2 py-2 text-left font-semibold">Tax</th>}
+                  <th className="w-40 px-2 py-2 text-left font-semibold">Tax</th>
                   {ui.lineCustomer && <th className="w-44 px-2 py-2 text-left font-semibold">Client Details</th>}
                   <th className="w-32 px-3 py-2 text-right font-semibold">Amount</th>
                   <th className="w-8" />
@@ -446,12 +446,10 @@ export function DocForm({ kind }: { kind: DocKind }) {
                         </div>
                       </td>
                     )}
-                    {!sales && (
-                      <td className="px-2 py-2" data-label="Tax">
-                        <TaxSelect value={l.taxId} intra={totals.intraState} onChange={(v) => setLine(i, { taxId: v })} />
-                        {l.hsnSac && <div className="mt-0.5 text-xxs text-slate-500">HSN/SAC: {l.hsnSac}</div>}
-                      </td>
-                    )}
+                    <td className="px-2 py-2" data-label="Tax">
+                      <TaxSelect value={l.taxId} intra={totals.intraState} onChange={(v) => setLine(i, { taxId: v })} />
+                      {l.hsnSac && <div className="mt-0.5 text-xxs text-slate-500">HSN/SAC: {l.hsnSac}</div>}
+                    </td>
                     {ui.lineCustomer && (
                       <td className="lt-full px-2 py-2" data-label="Client Details">
                         <Select value={l.customerId || ''} onChange={(e) => setLine(i, { customerId: e.target.value || undefined })} placeholder="Select Client" options={customers.map((c) => ({ value: c.id, label: c.displayName }))} />
