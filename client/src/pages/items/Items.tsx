@@ -94,9 +94,9 @@ function ItemList() {
                   <div className="font-medium text-brand-600">{i.name}</div>
                   <div className="text-xxs uppercase text-slate-400">{i.type}</div>
                 </td>
-                <td className="max-w-[220px] truncate text-slate-600">{i.purchaseDescription}</td>
+                <td className="min-w-[200px] max-w-[320px] text-slate-600"><span className="line-clamp-2 break-words" title={i.purchaseDescription || ''}>{i.purchaseDescription}</span></td>
                 <td className="text-right tabular-nums">{i.purchasable ? money(i.costPrice) : '-'}</td>
-                <td className="max-w-[220px] truncate text-slate-600">{i.salesDescription}</td>
+                <td className="min-w-[200px] max-w-[320px] text-slate-600"><span className="line-clamp-2 break-words" title={i.salesDescription || ''}>{i.salesDescription}</span></td>
                 <td className="text-right tabular-nums">{i.sellable ? money(i.sellingPrice) : '-'}</td>
                 {tracking && (
                   <td className="text-right tabular-nums">

@@ -16,6 +16,7 @@ import { AddressBlock, DocumentPreview } from '../../components/DocumentPreview'
 import { CustomizeMenu, useDocTemplate } from '../../components/pdf/Customize';
 import { TaxRows } from '../../components/gst';
 import { isIntraState, taxLabel, treatmentLabel } from '@shared/gst';
+import { printPage } from '../../lib/print';
 
 type Related = {
   quote?: TxnDoc;
@@ -406,10 +407,10 @@ export function DocDetail({ kind }: { kind: DocKind }) {
         )}
         {!meta.recurring && (
           <Dropdown button={() => <ToolbarBtn icon={<FileText size={14} />}>PDF/Print <ChevronDown size={12} /></ToolbarBtn>}>
-            <MenuItem icon={<FileText size={13} />} onClick={() => window.open(`/print/doc/${d.id}`, '_blank')}>
+            <MenuItem icon={<FileText size={13} />} onClick={() => printPage(`/print/doc/${d.id}`)}>
               PDF
             </MenuItem>
-            <MenuItem icon={<Printer size={13} />} onClick={() => window.open(`/print/doc/${d.id}?auto=1`, '_blank')}>
+            <MenuItem icon={<Printer size={13} />} onClick={() => printPage(`/print/doc/${d.id}`)}>
               Print
             </MenuItem>
           </Dropdown>

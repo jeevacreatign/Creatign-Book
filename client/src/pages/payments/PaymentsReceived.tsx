@@ -15,6 +15,7 @@ import { ExportMenu } from '../../components/ExportMenu';
 import { CsvImportButton, type CsvImportRecord, type CsvImportResult } from '../../components/CsvImportButton';
 import { ReceiptPreview } from '../../components/DocumentPreview';
 import { useDocTemplate, useTemplates } from '../../components/pdf/Customize';
+import { printPage } from '../../lib/print';
 
 type Row = PaymentReceived & { contactName: string; invoiceNumbers: string[] };
 type Detail = PaymentReceived & { contactName: string; contact?: Contact; invoices: { docId: string; amount: number; doc?: TxnDoc }[]; journals: Journal[] };
@@ -515,10 +516,10 @@ function DetailView() {
               </MenuItem>
             </Dropdown>
             <Dropdown button={() => <Tb icon={<FileText size={14} />}>PDF/Print <ChevronDown size={12} /></Tb>}>
-              <MenuItem icon={<FileText size={13} />} onClick={() => window.open(`/print/payment/${p.id}?template=${tpl.id}`, '_blank')}>
+              <MenuItem icon={<FileText size={13} />} onClick={() => printPage(`/print/payment/${p.id}?template=${tpl.id}`)}>
                 PDF
               </MenuItem>
-              <MenuItem icon={<Printer size={13} />} onClick={() => window.open(`/print/payment/${p.id}?template=${tpl.id}&auto=1`, '_blank')}>
+              <MenuItem icon={<Printer size={13} />} onClick={() => printPage(`/print/payment/${p.id}?template=${tpl.id}`)}>
                 Print
               </MenuItem>
             </Dropdown>

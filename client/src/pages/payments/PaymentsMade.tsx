@@ -14,6 +14,7 @@ import { ExportMenu } from '../../components/ExportMenu';
 import { ReceiptPreview } from '../../components/DocumentPreview';
 import { useDocTemplate } from '../../components/pdf/Customize';
 import { Tb } from './PaymentsReceived';
+import { printPage } from '../../lib/print';
 
 type Row = PaymentMade & { contactName: string; billNumbers: string[] };
 type Detail = PaymentMade & { contactName: string; contact?: Contact; bills: { docId: string; amount: number; doc?: TxnDoc }[]; journals: Journal[] };
@@ -406,8 +407,8 @@ function DetailView() {
               Send Email
             </Tb>
             <Dropdown button={() => <Tb icon={<FileText size={14} />}>PDF/Print <ChevronDown size={12} /></Tb>}>
-              <MenuItem icon={<FileText size={13} />} onClick={() => window.open(`/print/payment-made/${p.id}`, '_blank')}>PDF</MenuItem>
-              <MenuItem icon={<Printer size={13} />} onClick={() => window.open(`/print/payment-made/${p.id}?auto=1`, '_blank')}>Print</MenuItem>
+              <MenuItem icon={<FileText size={13} />} onClick={() => printPage(`/print/payment-made/${p.id}`)}>PDF</MenuItem>
+              <MenuItem icon={<Printer size={13} />} onClick={() => printPage(`/print/payment-made/${p.id}`)}>Print</MenuItem>
             </Dropdown>
             {p.status === 'paid' && p.unusedAmount > 0 && (
               <Tb icon={<RotateCcw size={14} />} onClick={() => setRefund(true)}>

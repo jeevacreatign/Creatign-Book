@@ -16,6 +16,7 @@ import { ExportMenu } from '../../components/ExportMenu';
 import { ContactForm } from './ContactForm';
 import { isoInfo, moneyIn } from '@shared/currency';
 import { CurrencyBadge } from '../../components/currency';
+import { printPage } from '../../lib/print';
 
 type Row = Contact & { outstanding: number; unusedCredits: number; baseOutstanding?: number; baseUnusedCredits?: number };
 
@@ -700,10 +701,10 @@ function Statement({ c }: { c: Row }) {
         <span className="text-xs text-slate-500">Filter By:</span>
         <Select className="w-36" value={filter} onChange={(e) => setFilter(e.target.value as 'all')} options={[{ value: 'all', label: 'All' }, { value: 'outstanding', label: 'Outstanding' }]} />
         <div className="ml-auto flex gap-2">
-          <button className="btn-secondary" onClick={() => window.open(`${printUrl}&auto=1`, '_blank')}>
+          <button className="btn-secondary" onClick={() => printPage(printUrl)}>
             <Printer size={14} /> Print
           </button>
-          <button className="btn-secondary" onClick={() => window.open(printUrl, '_blank')}>
+          <button className="btn-secondary" onClick={() => printPage(printUrl)}>
             <FileText size={14} /> PDF
           </button>
           <button className="btn-primary" onClick={() => setEmailOpen(true)}>

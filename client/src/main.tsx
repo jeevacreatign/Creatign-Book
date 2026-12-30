@@ -7,6 +7,7 @@ import type { DocKind } from '@shared/types';
 import Layout from './components/Layout';
 import { AppProvider } from './lib/app';
 import { Toaster } from './lib/toast';
+import { installTextareaAutogrow } from './lib/autogrow';
 import Home from './pages/Home';
 import Items from './pages/items/Items';
 import Contacts from './pages/contacts/Contacts';
@@ -106,6 +107,8 @@ function App() {
     </Routes>
   );
 }
+
+installTextareaAutogrow();
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

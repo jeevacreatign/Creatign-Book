@@ -533,7 +533,15 @@ export function AppPlaceholder({ app }: { app: 'payroll' | 'payments' }) {
 function useAutoPrint(ready: boolean) {
   const [search] = useSearchParams();
   useEffect(() => {
-    if (ready && search.get('auto') === '1') setTimeout(() => window.print(), 400);
+    if (!ready || search.get('auto') !== '1') return;
+    // ?back=1: opened in the same tab (iPhone / iPad), so return to the page it came from afterwards.
+    const goBack = () => window.history.length > 1 && window.history.back();
+    if (search.get('back') === '1') window.addEventListener('afterprint', goBack, { once: true });
+    const t = setTimeout(() => window.print(), 400);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener('afterprint', goBack);
+    };
   }, [ready, search]);
 }
 

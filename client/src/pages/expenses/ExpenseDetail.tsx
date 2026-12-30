@@ -12,6 +12,7 @@ import { Comments, Timeline } from '../../components/shared';
 import { MakeRecurringDrawer, ReceiptDrop, TagChips } from './parts';
 import { TaxRows } from '../../components/gst';
 import { isIntraState, stateLabel, taxLabel, treatmentLabel } from '@shared/gst';
+import { printPage } from '../../lib/print';
 
 export type ExpenseRow = Expense & { accountName?: string; paidThroughName?: string; vendorName?: string; customerName?: string };
 export type ExpenseDetailData = ExpenseRow & {
@@ -124,7 +125,7 @@ function ExpenseListPane() {
             <input type="checkbox" className="mt-1 h-3.5 w-3.5 shrink-0 accent-brand-600" checked={selected.includes(e.id)} onChange={() => toggle(e.id)} aria-label={`Select ${rowTitle(e)}`} />
             <Link to={`/purchases/expenses/${e.id}`} className="min-w-0 flex-1">
               <div className="flex justify-between gap-2">
-                <span className="truncate font-medium text-slate-800">
+                <span className="line-clamp-2 min-w-0 break-words font-medium leading-snug text-slate-800" title={rowTitle(e)}>
                   {rowTitle(e)}
                   {e.recurringProfileId && <Repeat size={11} className="ml-1 inline text-slate-400" />}
                 </span>
@@ -262,10 +263,10 @@ function ExpenseDetailPane() {
           </ToolbarBtn>
         )}
         <Dropdown button={() => <ToolbarBtn icon={<FileText size={14} />}>PDF/Print <ChevronDown size={12} /></ToolbarBtn>}>
-          <MenuItem icon={<FileText size={13} />} onClick={() => window.open(`/print/expense/${e.id}`, '_blank')}>
+          <MenuItem icon={<FileText size={13} />} onClick={() => printPage(`/print/expense/${e.id}`)}>
             PDF
           </MenuItem>
-          <MenuItem icon={<Printer size={13} />} onClick={() => window.open(`/print/expense/${e.id}?auto=1`, '_blank')}>
+          <MenuItem icon={<Printer size={13} />} onClick={() => printPage(`/print/expense/${e.id}`)}>
             Print
           </MenuItem>
         </Dropdown>

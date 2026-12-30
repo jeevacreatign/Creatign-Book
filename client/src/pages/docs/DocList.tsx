@@ -351,8 +351,8 @@ export function DocListPane({ kind }: { kind: DocKind }) {
         {data.map((d) => (
           <Link key={d.id} to={`${meta.path}/${d.id}`} className={clsx('block border-b border-slate-100 px-3 py-2.5 hover:bg-slate-50', d.id === id && 'bg-brand-50/70')}>
             <div className="flex justify-between gap-2">
-              <span className="truncate font-medium text-slate-800">{d.contactName}</span>
-              <span className="tabular-nums text-slate-800">{moneyIn(d.total, d.currencyCode)}</span>
+              <span className="line-clamp-2 min-w-0 break-words font-medium leading-snug text-slate-800" title={d.contactName}>{d.contactName}</span>
+              <span className="shrink-0 tabular-nums text-slate-800">{moneyIn(d.total, d.currencyCode)}</span>
             </div>
             <div className="mt-0.5 flex items-center gap-1 text-xs text-slate-500">
               <span>{meta.recurring ? d.profileName : d.number}</span>
