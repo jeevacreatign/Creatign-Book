@@ -33,7 +33,8 @@ type Spec = {
   contacts?: { key: string; displayName: string; kind: 'customer' | 'vendor' }[];
   markSent?: { number: string; contact: Ref }[];
   docUpdates?: { number: string; contact: Ref; expectTotal: number; patch: Record<string, unknown>; why: string }[];
-  invoices?: { number: string; contact: Ref; date: string; subject?: string; notes?: string; lines: { name: string; description?: string; rate: number; taxId: string; account?: Ref }[] }[];
+  // expectTotal / expectTax: what the invoice must come to; with neither, the lines' rates and no tax.
+  invoices?: { number: string; contact: Ref; date: string; subject?: string; notes?: string; gstTreatment?: string; placeOfSupply?: string; expectTotal?: number; expectTax?: number; lines: { name: string; description?: string; rate: number; taxId: string; account?: Ref; itemId?: string; hsnSac?: string }[] }[];
   relines?: { line: LineRef; action: Action }[];
   applyPayments?: { line: LineRef; allocations: Alloc[] }[];
   expenses?: { date: string; account: Ref; amount: number; paidThrough: Ref; notes?: string; reference?: string }[];
@@ -165,12 +166,14 @@ try {
   for (const inv of spec.invoices ?? []) {
     const d = await call('POST', '/docs', {
       kind: 'invoice', mode: 'draft', number: inv.number, contactId: con(inv.contact), date: inv.date, dueDate: inv.date, paymentTerms: 'due_on_receipt', subject: inv.subject, customerNotes: inv.notes,
-      lineItems: inv.lines.map((l) => ({ name: l.name, description: l.description, quantity: 1, rate: l.rate, taxId: l.taxId, accountId: acc(l.account) })),
+      gstTreatment: inv.gstTreatment, placeOfSupply: inv.placeOfSupply,
+      lineItems: inv.lines.map((l) => ({ name: l.name, description: l.description, quantity: 1, rate: l.rate, taxId: l.taxId, accountId: acc(l.account), itemId: l.itemId, hsnSac: l.hsnSac })),
     });
+    const total = inv.expectTotal ?? inv.lines.reduce((s, l) => s + l.rate, 0);
+    const tax = inv.expectTax ?? 0;
+    if (Math.abs(d.total - total) > 0.004 || Math.abs((d.taxAmount ?? 0) - tax) > 0.004) throw new Error(`${inv.number} came out at ${money(d.total)} with tax ${money(d.taxAmount ?? 0)}, expected ${money(total)} with tax ${money(tax)}`);
     await call('POST', `/docs/${d.id}/actions/mark_sent`, {});
-    const total = inv.lines.reduce((s, l) => s + l.rate, 0);
-    if (Math.abs(d.total - total) > 0.004 || d.taxAmount) throw new Error(`${inv.number} came out at ${money(d.total)} with tax ${money(d.taxAmount ?? 0)}`);
-    log.push(`${inv.number}: added for ${money(d.total)}, dated ${inv.date}, no GST`);
+    log.push(`${inv.number}: added for ${money(d.total)}, dated ${inv.date}, ${tax ? `GST ${money(tax)}` : 'no GST'}`);
   }
   if (spec.invoices?.length) log.push(`Next invoice number the app suggests: ${(await call('GET', '/docs/next-number?kind=invoice')).number} (was ${counterBefore})`);
 
