@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Plus, Trash2, X, ScanLine, ListPlus, Settings2 } from 'lucide-react';
 import { computeTotals, lineAmount } from '@shared/calc';
@@ -47,6 +47,9 @@ export function DocForm({ kind }: { kind: DocKind }) {
   const [d, setD] = useState<Draft | null>(null);
   const [contact, setContact] = useState<Contact | undefined>();
   const [bulk, setBulk] = useState(false);
+  const [scan, setScan] = useState(false);
+  const [numbering, setNumbering] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
   const [makeRecurring, setMakeRecurring] = useState(false);
   const [saving, setSaving] = useState(false);
   const prefs = boot.preferences;
@@ -235,7 +238,11 @@ export function DocForm({ kind }: { kind: DocKind }) {
             <Field label={meta.numberLabel} required>
               <div className="flex max-w-sm items-center gap-2">
                 <input className="input" value={d.number || ''} onChange={(e) => set({ number: e.target.value })} placeholder={kind === 'bill' ? "Supplier's bill number" : undefined} />
-                {kind !== 'bill' && <Settings2 size={15} className="shrink-0 text-brand-600" aria-label="Auto-generated" />}
+                {kind !== 'bill' && (
+                  <button type="button" className="shrink-0 rounded p-1.5 text-brand-600 hover:bg-brand-50" title={`${meta.label} numbering`} aria-label={`${meta.label} numbering`} onClick={() => setNumbering(true)}>
+                    <Settings2 size={16} />
+                  </button>
+                )}
               </div>
             </Field>
           )}
@@ -387,13 +394,29 @@ export function DocForm({ kind }: { kind: DocKind }) {
               {sales && pricing?.priceList && <span className="chip bg-brand-50 text-brand-800" title="New rows use this client's price list">Price list: {pricing.priceList.name}</span>}
               {!sales && <TaxInclusiveSelect value={!!d.taxInclusive} disabled={!!d.reverseCharge} onChange={(v) => set({ taxInclusive: v })} />}
             </div>
-            <div className="flex gap-3 text-xs text-brand-600">
-              <button type="button" className="inline-flex items-center gap-1 hover:underline" onClick={() => setBulk(true)}>
+            <div className="relative flex gap-1 text-xs text-brand-600">
+              <button type="button" className="inline-flex items-center gap-1 rounded px-2 py-1.5 hover:bg-brand-50" onClick={() => setScan(true)}>
                 <ScanLine size={13} /> Scan Item
               </button>
-              <button type="button" className="inline-flex items-center gap-1 hover:underline" onClick={() => set({ lineItems: d.lineItems.filter((l) => l.name || l.itemId) })}>
+              <button type="button" className="inline-flex items-center gap-1 rounded px-2 py-1.5 hover:bg-brand-50" aria-expanded={actionsOpen} onClick={() => setActionsOpen((o) => !o)}>
                 <ListPlus size={13} /> Bulk Actions
               </button>
+              {actionsOpen && (
+                <BulkActionsMenu
+                  intra={totals.intraState}
+                  onClose={() => setActionsOpen(false)}
+                  onTaxAll={(taxId) => {
+                    set({ lineItems: d.lineItems.map((l) => (l.name.trim() || l.itemId ? { ...l, taxId } : l)) });
+                    toast.success(taxId ? 'Tax applied to every row' : 'Tax removed from every row');
+                  }}
+                  onRemoveEmpty={() => {
+                    const kept = d.lineItems.filter((l) => l.name.trim() || l.itemId);
+                    set({ lineItems: kept.length ? kept : [blankLine()] });
+                    toast.success(`${d.lineItems.length - kept.length} empty row(s) removed`);
+                  }}
+                  onClearAll={() => set({ lineItems: [blankLine()] })}
+                />
+              )}
             </div>
           </div>
           <div className="border border-slate-200 md:overflow-x-auto">
@@ -585,6 +608,32 @@ export function DocForm({ kind }: { kind: DocKind }) {
           {foreign && rateNum > 0 && <span className="ml-2">({moneyIn(toBase(totals.total, rateNum), BASE_CURRENCY)})</span>}
         </div>
       </FormFooter>
+      <ScanItems
+        open={scan}
+        onClose={() => setScan(false)}
+        items={items.filter((it) => (sales ? it.sellable : it.purchasable))}
+        onScan={(it) => {
+          const rate = inDocCurrency(sales ? sellRate(it) : it.costPrice);
+          setD((cur) => {
+            const lines = cur!.lineItems;
+            const same = lines.findIndex((l) => l.itemId === it.id);
+            if (same >= 0) return { ...cur!, lineItems: lines.map((l, j) => (j === same ? { ...l, quantity: (Number(l.quantity) || 0) + 1 } : l)) };
+            const line: LineItem = { id: `new_${++rowSeq}`, itemId: it.id, name: it.name, description: sales ? it.salesDescription : it.purchaseDescription, quantity: 1, rate, unit: it.unit, accountId: sales ? it.salesAccountId : it.purchaseAccountId, taxId: it.taxId, hsnSac: it.hsnSac, amount: 0 };
+            return { ...cur!, lineItems: [...lines.filter((l) => l.name.trim() || l.itemId), line] };
+          });
+        }}
+      />
+      {numbering && (
+        <NumberingDialog
+          kind={kind}
+          label={meta.label}
+          onClose={() => setNumbering(false)}
+          onSaved={(number) => {
+            set({ number });
+            setNumbering(false);
+          }}
+        />
+      )}
       <BulkItems
         open={bulk}
         onClose={() => setBulk(false)}
@@ -634,7 +683,7 @@ function BulkItems({ open, onClose, items, sales, onAdd }: { open: boolean; onCl
               onAdd(
                 Object.entries(picked).map(([id, qty]) => {
                   const it = items.find((x) => x.id === id)!;
-                  return { id: `new_${++rowSeq}`, itemId: it.id, name: it.name, description: sales ? it.salesDescription : it.purchaseDescription, quantity: qty, rate: sales ? it.sellingPrice : it.costPrice, unit: it.unit, accountId: sales ? it.salesAccountId : it.purchaseAccountId, amount: 0 };
+                  return { id: `new_${++rowSeq}`, itemId: it.id, name: it.name, description: sales ? it.salesDescription : it.purchaseDescription, quantity: qty, rate: sales ? it.sellingPrice : it.costPrice, unit: it.unit, accountId: sales ? it.salesAccountId : it.purchaseAccountId, taxId: it.taxId, hsnSac: it.hsnSac, amount: 0 };
                 }),
               );
               setPicked({});
@@ -697,4 +746,118 @@ function CustomFieldInput({ f, value, onChange }: { f: CustomFieldDef; value: st
     default:
       return <input className="input max-w-sm" type={f.dataType === 'number' ? 'number' : f.dataType === 'email' ? 'email' : f.dataType === 'url' ? 'url' : 'text'} value={value} onChange={(e) => onChange(e.target.value)} />;
   }
+}
+
+/** Bulk Actions menu on the item table: apply one tax to every row, or tidy the rows. */
+function BulkActionsMenu({ intra, onClose, onTaxAll, onRemoveEmpty, onClearAll }: { intra: boolean; onClose: () => void; onTaxAll: (taxId: string | undefined) => void; onRemoveEmpty: () => void; onClearAll: () => void }) {
+  const [taxId, setTaxId] = useState<string | undefined>();
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    box.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }, []);
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', h);
+    return () => window.removeEventListener('keydown', h);
+  }, [onClose]);
+  return (
+    <>
+      <div className="fixed inset-0 z-30" onClick={onClose} aria-hidden />
+      <div ref={box} role="menu" className="absolute right-0 top-full z-40 mt-1 w-72 rounded-md border border-slate-200 bg-white p-3 text-[13px] text-slate-700 shadow-lg">
+        <div className="mb-1 text-xxs font-semibold uppercase text-slate-500">Tax for every row</div>
+        <div className="flex gap-2">
+          <TaxSelect className="flex-1" value={taxId} intra={intra} onChange={setTaxId} />
+          <button type="button" className="btn-secondary btn-sm" onClick={() => { onTaxAll(taxId); onClose(); }}>Apply</button>
+        </div>
+        <div className="mt-3 border-t border-slate-100 pt-2">
+          <button type="button" role="menuitem" className="block w-full rounded px-2 py-1.5 text-left hover:bg-slate-50" onClick={() => { onRemoveEmpty(); onClose(); }}>Remove empty rows</button>
+          <button type="button" role="menuitem" className="block w-full rounded px-2 py-1.5 text-left text-red-600 hover:bg-red-50" onClick={() => { if (window.confirm('Remove every row from this table?')) { onClearAll(); onClose(); } }}>Clear all rows</button>
+        </div>
+      </div>
+    </>
+  );
+}
+
+/** Scan Item: a barcode scanner types the code and presses Enter; the item is added (or its quantity goes up). Typing a SKU or the exact item name works too. */
+function ScanItems({ open, onClose, items, onScan }: { open: boolean; onClose: () => void; items: Item[]; onScan: (it: Item) => void }) {
+  const [code, setCode] = useState('');
+  const [log, setLog] = useState<{ text: string; ok: boolean }[]>([]);
+  useEffect(() => { if (open) { setCode(''); setLog([]); } }, [open]);
+  const find = (raw: string) => {
+    const c = raw.trim().toLowerCase();
+    if (!c) return undefined;
+    return items.find((i) => (i.sku || '').trim().toLowerCase() === c) || items.find((i) => i.name.trim().toLowerCase() === c) || (() => { const m = items.filter((i) => i.name.toLowerCase().includes(c)); return m.length === 1 ? m[0] : undefined; })();
+  };
+  const submit = () => {
+    const it = find(code);
+    if (it) onScan(it);
+    setLog((l) => [{ text: it ? `Added ${it.name}` : `No item matches “${code.trim()}”`, ok: !!it }, ...l].slice(0, 6));
+    setCode('');
+  };
+  return (
+    <Modal open={open} onClose={onClose} title="Scan Item" footer={<button className="btn-primary" onClick={onClose}>Done</button>}>
+      <p className="mb-2 text-xs text-slate-500">Scan a barcode, or type an item's SKU or name and press Enter. Scanning the same item again adds 1 to its quantity.</p>
+      <input
+        className="input"
+        autoFocus
+        placeholder="Scan or type the SKU"
+        value={code}
+        onChange={(e) => setCode(e.target.value)}
+        onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); submit(); } }}
+      />
+      <div className="mt-3 space-y-1 text-xs">
+        {log.map((l, i) => (
+          <div key={i} className={l.ok ? 'text-emerald-700' : 'text-red-600'}>{l.text}</div>
+        ))}
+      </div>
+    </Modal>
+  );
+}
+
+/** Numbering settings for a document type: the prefix and the next number, saved for every new document of that type. */
+function NumberingDialog({ kind, label, onClose, onSaved }: { kind: DocKind; label: string; onClose: () => void; onSaved: (number: string) => void }) {
+  const { data } = useApi<{ number: string; prefix: string; width: number }>(`/docs/next-number${qs({ kind })}`);
+  const [prefix, setPrefix] = useState<string | null>(null);
+  const [next, setNext] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const p = prefix ?? data?.prefix ?? '';
+  const n = next ?? (data ? data.number.slice(data.prefix.length) : '');
+  const preview = /^\d+$/.test(n) ? `${p}${n}` : '';
+  async function save() {
+    setSaving(true);
+    try {
+      const r = await api<{ number: string }>('/docs/number-series', { method: 'PUT', body: { kind, prefix: p, next: n } });
+      toast.success(`New ${label.toLowerCase()}s will start from ${r.number}`);
+      onSaved(r.number);
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`${label} numbering`}
+      footer={
+        <>
+          <button className="btn-primary" disabled={saving || !preview} onClick={save}>Save</button>
+          <button className="btn-secondary" onClick={onClose}>Cancel</button>
+        </>
+      }
+    >
+      {!data ? <Spinner /> : (
+        <>
+          <p className="mb-3 text-xs text-slate-500">New {label.toLowerCase()}s are numbered automatically from here. You can still type any number on a single {label.toLowerCase()}.</p>
+          <div className="grid grid-cols-2 gap-3">
+            <label className="block text-xs font-medium text-slate-600">Prefix<input className="input mt-1" value={p} onChange={(e) => setPrefix(e.target.value)} placeholder="INV-" /></label>
+            <label className="block text-xs font-medium text-slate-600">Next number<input className="input mt-1" inputMode="numeric" value={n} onChange={(e) => setNext(e.target.value.replace(/\D/g, ''))} placeholder="0026" /></label>
+          </div>
+          <p className="mt-3 text-sm">Next {label.toLowerCase()}: <span className="font-semibold">{preview || '—'}</span></p>
+          <p className="mt-1 text-xxs text-slate-500">The number of digits you type is kept, so 0026 gives {p}0026, then {p}0027.</p>
+        </>
+      )}
+    </Modal>
+  );
 }

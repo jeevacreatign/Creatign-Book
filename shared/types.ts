@@ -49,6 +49,8 @@ export interface Organization {
   fax?: string;
   industry?: string;
   migrationDate?: string;
+  /** Prefix and digit count of each document's auto number, where it differs from the default (INV- and 5 digits). */
+  numberSeries?: Partial<Record<string, { prefix: string; width: number }>>;
 }
 
 export type AccountType = 'asset' | 'liability' | 'equity' | 'income' | 'expense';

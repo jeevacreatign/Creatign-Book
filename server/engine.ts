@@ -360,9 +360,11 @@ export function journalsFor(sourceId: string, db: Database = getDb()) {
 
 export function makeDocFromProfile(profile: TxnDoc, date: string): TxnDoc {
   const kind = profile.kind === 'recurring_invoice' ? 'invoice' : 'bill';
-  const meta = DOC_META[kind];
-  const number = peekNumber(kind, meta.prefix);
-  takeNumber(kind, meta.prefix, number);
+  const custom = getDb().organization.numberSeries?.[kind];
+  const prefix = custom?.prefix ?? DOC_META[kind].prefix;
+  const width = custom?.width ?? 5;
+  const number = peekNumber(kind, prefix, width);
+  takeNumber(kind, prefix, number, width);
   const ts = now();
   const doc: TxnDoc = {
     ...structuredClone(profile),

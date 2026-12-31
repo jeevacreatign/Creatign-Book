@@ -258,8 +258,33 @@ export function deleteItem(id: string) {
 
 // ================================================================== documents
 
+/** The prefix and digit count of a document kind's auto number (Settings next to the number field). */
+export function numberSeries(kind: DocKind) {
+  const custom = getDb().organization.numberSeries?.[kind];
+  return { prefix: custom?.prefix ?? DOC_META[kind].prefix, width: custom?.width ?? 5 };
+}
+
 export function nextNumber(kind: DocKind) {
-  return peekNumber(kind, DOC_META[kind].prefix);
+  const { prefix, width } = numberSeries(kind);
+  return peekNumber(kind, prefix, width);
+}
+
+/** Sets the prefix and the next number of a document kind's auto numbering. */
+export function setNumberSeries(kind: DocKind, body: { prefix?: unknown; next?: unknown }) {
+  if (!DOC_META[kind]) throw new HttpError(400, 'Unknown document type');
+  const prefix = String(body.prefix ?? '').trim();
+  const nextText = String(body.next ?? '').trim();
+  if (prefix.length > 12) throw new HttpError(400, 'The prefix can be at most 12 characters');
+  if (!/^\d{1,9}$/.test(nextText)) throw new HttpError(400, 'The next number must be digits only, such as 0026');
+  const next = Number(nextText);
+  if (next < 1) throw new HttpError(400, 'The next number must be 1 or more');
+  const width = nextText.length;
+  const number = `${prefix}${String(next).padStart(width, '0')}`;
+  const db = getDb();
+  if (db.docs.some((d) => d.kind === kind && d.number === number)) throw new HttpError(400, `${number} is already used. Choose a number that comes after your last ${DOC_META[kind].label.toLowerCase()}.`);
+  db.organization.numberSeries = { ...(db.organization.numberSeries || {}), [kind]: { prefix, width } };
+  db.counters[kind] = next - 1;
+  return { prefix, width, number };
 }
 
 export function getDoc(id: string, kind?: DocKind) {
@@ -463,7 +488,10 @@ export function saveDoc(kind: DocKind, body: Partial<TxnDoc>, mode: SaveMode = '
   if (existing) Object.assign(existing, doc);
   else {
     db.docs.push(doc);
-    if (!meta.recurring) takeNumber(kind, meta.prefix, number);
+    if (!meta.recurring) {
+      const series = numberSeries(kind);
+      takeNumber(kind, series.prefix, number, series.width);
+    }
   }
   // converted documents: mark the source
   if (!existing && kind === 'invoice' && doc.quoteId) {

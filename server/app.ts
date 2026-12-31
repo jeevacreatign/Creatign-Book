@@ -473,7 +473,8 @@ export function createApp() {
       .filter((d) => !needle || [d.number, d.referenceNumber, d.orderNumber, d.contactName, d.profileName].some((t) => matches(t, needle)))
       .sort((a, b) => (b.date === a.date ? b.createdAt.localeCompare(a.createdAt) : b.date.localeCompare(a.date)));
   }));
-  api.get('/docs/next-number', h((req) => ({ number: S.nextNumber(q(req, 'kind') as DocKind) })));
+  api.get('/docs/next-number', h((req) => ({ number: S.nextNumber(q(req, 'kind') as DocKind), ...S.numberSeries(q(req, 'kind') as DocKind) })));
+  api.put('/docs/number-series', m((req) => S.setNumberSeries(String((req.body as { kind?: string }).kind) as DocKind, req.body as Record<string, unknown>)));
   api.get('/docs/:id', h((req) => {
     const db = getDb();
     const d = S.getDoc(p(req, 'id'));
